@@ -108,9 +108,11 @@ class VirtualCamRepository(private val context: Context) {
             loopVideo = prefs.getBoolean(VirtualCamConstants.KEY_LOOP_VIDEO, true),
             mirrorHorizontal = prefs.getBoolean(VirtualCamConstants.KEY_MIRROR_HORIZONTAL, false),
             rotationDegrees = prefs.getInt(VirtualCamConstants.KEY_ROTATION_DEGREES, 0),
+            playbackSpeed = prefs.getFloat(VirtualCamConstants.KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.5f, 2.0f),
             allowAllTargetApps = prefs.getBoolean(VirtualCamConstants.KEY_ALLOW_ALL_TARGETS, true),
             autoApplyPresets = prefs.getBoolean(VirtualCamConstants.KEY_AUTO_APPLY_PRESETS, true),
             overlayRunning = prefs.getBoolean(VirtualCamConstants.KEY_OVERLAY_RUNNING, false),
+            lastHookReady = prefs.getBoolean(VirtualCamConstants.KEY_LAST_HOOK_READY, false),
             injectionMethod = RootInjectionMethod.fromWire(
                 prefs.getString(VirtualCamConstants.KEY_INJECTION_METHOD, null)
             ),
@@ -143,9 +145,11 @@ class VirtualCamRepository(private val context: Context) {
             putBoolean(VirtualCamConstants.KEY_LOOP_VIDEO, config.loopVideo)
             putBoolean(VirtualCamConstants.KEY_MIRROR_HORIZONTAL, config.mirrorHorizontal)
             putInt(VirtualCamConstants.KEY_ROTATION_DEGREES, config.rotationDegrees)
+            putFloat(VirtualCamConstants.KEY_PLAYBACK_SPEED, config.playbackSpeed)
             putBoolean(VirtualCamConstants.KEY_ALLOW_ALL_TARGETS, config.allowAllTargetApps)
             putBoolean(VirtualCamConstants.KEY_AUTO_APPLY_PRESETS, config.autoApplyPresets)
             putBoolean(VirtualCamConstants.KEY_OVERLAY_RUNNING, config.overlayRunning)
+            putBoolean(VirtualCamConstants.KEY_LAST_HOOK_READY, config.lastHookReady)
             putString(VirtualCamConstants.KEY_INJECTION_METHOD, config.injectionMethod.wireValue)
             putString(VirtualCamConstants.KEY_V4L2_DEVICE_PATH, config.v4l2DevicePath)
             putString(VirtualCamConstants.KEY_ALSA_DEVICE_PATH, config.alsaDevicePath)

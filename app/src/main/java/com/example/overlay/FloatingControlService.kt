@@ -360,7 +360,14 @@ class FloatingControlService : Service() {
         }
         repository.saveConfig(updated)
         serviceScope.launch { RootHookController.syncConfigLive(updated) }
-        LogCollector.recordEvent("Overlay", if (updated.isEffectivelyArmed) "LIVE" else "REAL")
+        LogCollector.recordEvent(
+            "Overlay",
+            when {
+                updated.isActuallyLive -> "LIVE"
+                updated.forceBypass -> "REAL"
+                else -> "SETUP"
+            }
+        )
         refreshOverlayUi(updated)
     }
 
@@ -391,11 +398,13 @@ class FloatingControlService : Service() {
 
     private fun refreshOverlayUi(config: VirtualCamConfig = repository.loadConfig()) {
         if (rootView == null) return
-        val armed = config.isEffectivelyArmed
-        val bypassed = config.forceBypass || !config.enabled
+        val actuallyLive = config.isActuallyLive
+        val bypassed = config.forceBypass
+        val needsSetup = config.selectedMedia.hasMedia && !config.lastHookReady && !bypassed
 
         val dotColor = when {
-            armed -> Color.parseColor("#10B981")
+            actuallyLive -> Color.parseColor("#10B981")
+            needsSetup -> Color.parseColor("#F43F5E")
             bypassed -> Color.parseColor("#F59E0B")
             else -> Color.parseColor("#22D3EE")
         }
@@ -405,17 +414,23 @@ class FloatingControlService : Service() {
         }
 
         pillLabel.text = when {
-            armed -> "LIVE"
-            config.enabled && !config.selectedMedia.hasMedia -> "NO FILE"
-            else -> "REAL"
+            actuallyLive -> "LIVE"
+            needsSetup -> "SETUP"
+            bypassed -> "REAL"
+            !config.selectedMedia.hasMedia -> "NO FILE"
+            else -> "READY"
         }
 
         styleChip(
             btnCameraMode,
-            label = if (armed) "Cam: LIVE" else "Cam: REAL",
-            active = armed,
+            label = when {
+                actuallyLive -> "Cam: LIVE"
+                needsSetup -> "Cam: SETUP NEEDED"
+                else -> "Cam: REAL"
+            },
+            active = actuallyLive,
             activeHex = "#064E3B",
-            inactiveHex = "#78350F"
+            inactiveHex = if (needsSetup) "#881337" else "#78350F"
         )
         styleChip(
             btnVideoAudio,

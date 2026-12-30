@@ -15,9 +15,8 @@ import java.io.File
 
 /**
  * Direct root-level camera hooking controller for JRS V CAM.
- * Handles root probing, V4L2 node classification, v4l2loopback.ko loading,
- * SELinux policy rules, ffmpeg discovery, media staging, daemon lifecycle,
- * installed app discovery, and boot-persistent Magisk/KernelSU/APatch modules.
+ * Includes deep module/binary discovery, 1-tap auto-setup, Termux ffmpeg auto-install,
+ * V4L2 node classification, SELinux live rules, and honest readiness diagnostics.
  */
 object RootHookController {
 
@@ -40,6 +39,9 @@ object RootHookController {
 
         val probeCmd = """
 echo "SELINUX=$(getenforce 2>/dev/null || echo Unknown)"
+echo "KERNEL=$(uname -r 2>/dev/null || echo Unknown)"
+echo "CHIP=$(getprop ro.hardware 2>/dev/null || getprop ro.board.platform 2>/dev/null || echo '')"
+if [ -d /data/data/com.termux/files/usr/bin ]; then echo "TERMUX=1"; else echo "TERMUX=0"; fi
 if [ -d /data/adb/ksu ] || command -v ksud >/dev/null 2>&1; then
     echo "MGR=KernelSU"
     echo "VER=$(ksud --version 2>/dev/null || cat /data/adb/ksu/version 2>/dev/null || echo '')"
@@ -53,6 +55,13 @@ else
     echo "MGR=Root (su)"
     echo "VER="
 fi
+ZYG=0
+if magisk --sqlite "SELECT value FROM settings WHERE key='zygisk'" 2>/dev/null | grep -q "1"; then
+    ZYG=1
+elif [ -d /data/adb/modules/zygisksu ] || [ -d /data/adb/modules/rezygisk ]; then
+    ZYG=1
+fi
+echo "ZYGISK=${'$'}ZYG"
 if [ -f ${VirtualCamConstants.ROOT_DAEMON_PID_FILE} ]; then
     dpid=$(cat ${VirtualCamConstants.ROOT_DAEMON_PID_FILE} 2>/dev/null)
     if [ -n "${'$'}dpid" ] && kill -0 "${'$'}dpid" 2>/dev/null; then
@@ -70,6 +79,9 @@ for c in "$(command -v ffmpeg 2>/dev/null)" /data/local/tmp/ffmpeg /system/bin/f
         break
     fi
 done
+if [ -z "${'$'}FFBIN" ]; then
+    FFBIN=$(find /data/adb/modules -maxdepth 4 -type f -name ffmpeg 2>/dev/null | head -n 1)
+fi
 echo "FFMPEG_BIN=${'$'}FFBIN"
 if command -v tinyplay >/dev/null 2>&1; then echo "TINYPLAY=1"; else echo "TINYPLAY=0"; fi
 if [ -d ${VirtualCamConstants.MAGISK_MODULE_DIR} ]; then echo "MOD=1"; else echo "MOD=0"; fi
@@ -80,6 +92,9 @@ for ko in ${VirtualCamConstants.MAGISK_MODULE_DIR}/v4l2loopback.ko /data/local/t
         break
     fi
 done
+if [ -z "${'$'}VMOD" ]; then
+    VMOD=$(find /vendor/lib/modules /system/lib/modules /lib/modules /data/adb/modules /data/local/tmp -maxdepth 4 -name 'v4l2loopback*.ko' 2>/dev/null | head -n 1)
+fi
 echo "V4L2_MOD=${'$'}VMOD"
 CAMCNT=$(dumpsys media.camera 2>/dev/null | grep -cE 'Camera ID:|Device [0-9]+ is' || echo 0)
 echo "CAM_COUNT=${'$'}CAMCNT"
@@ -94,7 +109,7 @@ for dev in /dev/video*; do
 done
 """.trimIndent()
 
-        val probeRes = RootShellExecutor.runSu(probeCmd, timeoutMs = 7_000L)
+        val probeRes = RootShellExecutor.runSu(probeCmd, timeoutMs = 8_000L)
         val kv = mutableMapOf<String, String>()
         val nodeDetails = mutableListOf<V4l2NodeInfo>()
 
@@ -127,6 +142,10 @@ done
             rootVersion = kv["VER"].orEmpty(),
             uidLine = idRes.stdout,
             selinuxMode = kv["SELINUX"].orEmpty().ifBlank { "Unknown" },
+            kernelVersion = kv["KERNEL"].orEmpty(),
+            chipVendor = kv["CHIP"].orEmpty(),
+            termuxInstalled = kv["TERMUX"] == "1",
+            zygiskActive = kv["ZYGISK"] == "1",
             daemonRunning = pid != null,
             daemonPid = pid,
             ffmpegAvailable = ffmpegPath.isNotBlank(),
@@ -167,11 +186,10 @@ done
 
         checks += when {
             env.hasV4l2Loopback -> {
-                val node = env.preferredLoopbackNode.orEmpty()
                 HookHealthCheck(
                     id = "v4l2",
                     title = "Virtual Camera Driver",
-                    detail = node,
+                    detail = env.preferredLoopbackNode.orEmpty(),
                     status = HealthStatus.PASS
                 )
             }
@@ -179,7 +197,9 @@ done
                 HookHealthCheck(
                     id = "v4l2",
                     title = "Virtual Camera Driver",
-                    detail = if (env.v4l2ModulePath.isNotBlank()) "Module found — tap Load" else "v4l2loopback kernel needed",
+                    detail = if (env.v4l2ModulePath.isNotBlank()) "Module found — tap Load"
+                    else if (env.onlyCodecNodesDetected) "Kernel lacks v4l2loopback (${env.chipVendor.ifBlank { "codec-only" }})"
+                    else "v4l2loopback.ko missing",
                     status = HealthStatus.FAIL,
                     fixLabel = "Load",
                     fixAction = HealthFixAction.LOAD_V4L2
@@ -189,7 +209,7 @@ done
                 HookHealthCheck(
                     id = "v4l2",
                     title = "Virtual Camera Driver",
-                    detail = "Waiting for root",
+                    detail = "Needs root",
                     status = HealthStatus.WARN
                 )
             }
@@ -202,10 +222,18 @@ done
                 detail = env.ffmpegPath.ifBlank { "Ready" },
                 status = HealthStatus.PASS
             )
+            env.termuxInstalled -> HookHealthCheck(
+                id = "ffmpeg",
+                title = "Video Streamer (ffmpeg)",
+                detail = "Termux found — tap Install",
+                status = HealthStatus.FAIL,
+                fixLabel = "Install",
+                fixAction = HealthFixAction.INSTALL_FFMPEG
+            )
             else -> HookHealthCheck(
                 id = "ffmpeg",
                 title = "Video Streamer (ffmpeg)",
-                detail = "Install via Magisk or Termux",
+                detail = "Install ffmpeg via Termux or Magisk",
                 status = HealthStatus.FAIL
             )
         }
@@ -226,7 +254,7 @@ done
             else -> HookHealthCheck(
                 id = "selinux",
                 title = "SELinux Camera Rules",
-                detail = "Enforcing — apply live policy",
+                detail = "Enforcing — tap Apply",
                 status = HealthStatus.WARN,
                 fixLabel = "Apply",
                 fixAction = HealthFixAction.APPLY_SELINUX
@@ -253,8 +281,9 @@ done
             HookHealthCheck(
                 id = "daemon",
                 title = "Root Engine Daemon",
-                detail = "PID ${env.daemonPid ?: "active"}",
-                status = HealthStatus.PASS
+                detail = if (env.isCameraHookReady) "Streaming ready (PID ${env.daemonPid ?: "OK"})"
+                else "Standby — missing driver/ffmpeg",
+                status = if (env.isCameraHookReady) HealthStatus.PASS else HealthStatus.WARN
             )
         } else {
             HookHealthCheck(
@@ -283,6 +312,12 @@ else
         fi
     done
 fi
+if [ -z "${'$'}FOUND" ]; then
+    DEEP=$(find /vendor/lib/modules /system/lib/modules /lib/modules /data/adb/modules /data/local/tmp -maxdepth 4 -name 'v4l2loopback*.ko' 2>/dev/null | head -n 1)
+    if [ -n "${'$'}DEEP" ] && insmod "${'$'}DEEP" video_nr=10 card_label="JRS V CAM" exclusive_caps=1 2>/dev/null; then
+        FOUND="${'$'}DEEP"
+    fi
+fi
 if [ -n "${'$'}FOUND" ]; then
     chmod 666 /dev/video10 2>/dev/null || true
     chcon u:object_r:video_device:s0 /dev/video10 2>/dev/null || true
@@ -299,7 +334,43 @@ fi
             Result.success("v4l2loopback loaded ($src)")
         } else {
             LogCollector.recordEvent("RootV4L2", "v4l2loopback.ko not found in kernel/modules")
-            Result.failure(IllegalStateException("v4l2loopback.ko missing on this kernel"))
+            Result.failure(IllegalStateException("v4l2loopback.ko missing on kernel"))
+        }
+    }
+
+    suspend fun installFfmpegViaTermux(): Result<String> {
+        val cmd = """
+TERMUX_BIN="/data/data/com.termux/files/usr/bin"
+if [ ! -d "${'$'}TERMUX_BIN" ]; then
+    echo "NO_TERMUX"
+    exit 1
+fi
+export PREFIX="/data/data/com.termux/files/usr"
+export PATH="${'$'}TERMUX_BIN:${'$'}PATH"
+export TMPDIR="/data/data/com.termux/files/usr/tmp"
+export LD_LIBRARY_PATH="/data/data/com.termux/files/usr/lib"
+TERMUX_UID=$(stat -c %u /data/data/com.termux 2>/dev/null)
+if [ -n "${'$'}TERMUX_UID" ]; then
+    su "${'$'}TERMUX_UID" -c "PREFIX=/data/data/com.termux/files/usr PATH=/data/data/com.termux/files/usr/bin pkg install -y ffmpeg" 2>&1 || \
+        pkg install -y ffmpeg 2>&1
+else
+    pkg install -y ffmpeg 2>&1
+fi
+if [ -x "${'$'}TERMUX_BIN/ffmpeg" ]; then
+    ln -sf "${'$'}TERMUX_BIN/ffmpeg" /data/local/tmp/ffmpeg 2>/dev/null || true
+    echo "OK"
+else
+    echo "FAILED"
+    exit 1
+fi
+""".trimIndent()
+        val res = RootShellExecutor.runSu(cmd, useMountMaster = true, timeoutMs = 120_000L)
+        return if (res.isSuccess && res.stdout.contains("OK")) {
+            LogCollector.recordEvent("RootFFmpeg", "Installed ffmpeg via Termux")
+            Result.success("ffmpeg installed!")
+        } else {
+            LogCollector.recordEvent("RootFFmpeg", "Termux ffmpeg install failed")
+            Result.failure(IllegalStateException("Install Termux first or add ffmpeg binary"))
         }
     }
 
@@ -567,7 +638,7 @@ echo "OK"
         val res = RootShellExecutor.runSu(cmd, useMountMaster = true, timeoutMs = 8_000L)
         return if (res.isSuccess) {
             LogCollector.recordEvent("RootModule", "Installed boot module at $modDir")
-            Result.success("Boot module installed (reboot to activate)")
+            Result.success("Boot module installed")
         } else {
             Result.failure(IllegalStateException(res.combinedOutput.ifBlank { "Module install failed" }))
         }

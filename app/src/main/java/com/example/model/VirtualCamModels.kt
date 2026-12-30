@@ -11,6 +11,14 @@ enum class MediaKind(val wireValue: String) {
     }
 }
 
+enum class CamEngineState {
+    IDLE,
+    NEEDS_SETUP,
+    READY,
+    BYPASS_REAL,
+    LIVE_STREAMING
+}
+
 enum class RootInjectionMethod(
     val wireValue: String,
     val title: String,
@@ -54,6 +62,7 @@ enum class HealthFixAction {
     NONE,
     PROBE_ROOT,
     LOAD_V4L2,
+    INSTALL_FFMPEG,
     APPLY_SELINUX,
     START_DAEMON,
     GRANT_SETUP
@@ -81,6 +90,10 @@ data class RootEnvironmentInfo(
     val rootVersion: String = "",
     val uidLine: String = "",
     val selinuxMode: String = "Unknown",
+    val kernelVersion: String = "",
+    val chipVendor: String = "",
+    val termuxInstalled: Boolean = false,
+    val zygiskActive: Boolean = false,
     val daemonRunning: Boolean = false,
     val daemonPid: Int? = null,
     val ffmpegAvailable: Boolean = false,
@@ -106,6 +119,12 @@ data class RootEnvironmentInfo(
         get() = rootGranted && hasV4l2Loopback && ffmpegAvailable
     val preferredLoopbackNode: String?
         get() = v4l2NodeDetails.firstOrNull { it.isLoopback }?.path
+    val onlyCodecNodesDetected: Boolean
+        get() = v4l2NodeDetails.isNotEmpty() && v4l2NodeDetails.none { it.isLoopback } &&
+            v4l2NodeDetails.all { n ->
+                val lower = n.name.lowercase()
+                lower.contains("enc") || lower.contains("dec") || lower.contains("codec") || lower.contains("jpeg")
+            }
 }
 
 data class TargetAppScope(
@@ -214,9 +233,11 @@ data class VirtualCamConfig(
     val loopVideo: Boolean = true,
     val mirrorHorizontal: Boolean = false,
     val rotationDegrees: Int = 0,
+    val playbackSpeed: Float = 1.0f,
     val allowAllTargetApps: Boolean = true,
     val autoApplyPresets: Boolean = true,
     val overlayRunning: Boolean = false,
+    val lastHookReady: Boolean = false,
     val injectionMethod: RootInjectionMethod = RootInjectionMethod.V4L2_LOOPBACK,
     val v4l2DevicePath: String = "/dev/video10",
     val alsaDevicePath: String = "/dev/snd/pcmC0D0p",
@@ -229,6 +250,19 @@ data class VirtualCamConfig(
 ) {
     val isEffectivelyArmed: Boolean
         get() = enabled && !forceBypass && selectedMedia.hasMedia
+
+    val isActuallyLive: Boolean
+        get() = isEffectivelyArmed && lastHookReady
+
+    fun resolveEngineState(hookReady: Boolean, daemonRunning: Boolean): CamEngineState {
+        return when {
+            forceBypass -> CamEngineState.BYPASS_REAL
+            !selectedMedia.hasMedia -> CamEngineState.IDLE
+            !hookReady -> CamEngineState.NEEDS_SETUP
+            enabled && daemonRunning -> CamEngineState.LIVE_STREAMING
+            else -> CamEngineState.READY
+        }
+    }
 }
 
 object VirtualCamConstants {
@@ -262,9 +296,11 @@ object VirtualCamConstants {
     const val KEY_LOOP_VIDEO = "loop_video"
     const val KEY_MIRROR_HORIZONTAL = "mirror_horizontal"
     const val KEY_ROTATION_DEGREES = "rotation_degrees"
+    const val KEY_PLAYBACK_SPEED = "playback_speed"
     const val KEY_ALLOW_ALL_TARGETS = "allow_all_target_apps"
     const val KEY_AUTO_APPLY_PRESETS = "auto_apply_presets"
     const val KEY_OVERLAY_RUNNING = "overlay_running"
+    const val KEY_LAST_HOOK_READY = "last_hook_ready"
     const val KEY_INJECTION_METHOD = "injection_method"
     const val KEY_V4L2_DEVICE_PATH = "v4l2_device_path"
     const val KEY_ALSA_DEVICE_PATH = "alsa_device_path"

@@ -171,6 +171,25 @@ class ExampleRobolectricTest {
         val checks = RootHookController.buildHealthChecks(env, cfg)
         assertEquals(6, checks.size)
         assertTrue(checks.all { it.status == HealthStatus.PASS })
+        assertEquals(
+            com.example.model.CamEngineState.LIVE_STREAMING,
+            cfg.resolveEngineState(hookReady = true, daemonRunning = true)
+        )
+        assertEquals(
+            com.example.model.CamEngineState.NEEDS_SETUP,
+            cfg.resolveEngineState(hookReady = false, daemonRunning = true)
+        )
+
+        val mtkOnly = RootEnvironmentInfo(
+            probed = true,
+            rootGranted = true,
+            v4l2NodeDetails = listOf(
+                V4l2NodeInfo("/dev/video0", "mtk-jpeg-enc", isLoopback = false),
+                V4l2NodeInfo("/dev/video1", "mtk-vcodec-dec", isLoopback = false)
+            )
+        )
+        assertTrue(mtkOnly.onlyCodecNodesDetected)
+        assertFalse(mtkOnly.isCameraHookReady)
     }
 
     @Test

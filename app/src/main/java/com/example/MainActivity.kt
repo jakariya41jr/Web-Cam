@@ -388,15 +388,16 @@ private fun JrsVCamShell(
                             onToggleLoop = viewModel::setLoopVideo,
                             onToggleMirror = viewModel::setMirrorHorizontal,
                             onCycleRotation = viewModel::cycleRotation,
+                            onCycleSpeed = viewModel::cycleSpeed,
                             onSetResolution = viewModel::setResolution,
                             onSetFps = viewModel::setTargetFps,
                             onTogglePreviewPlaying = viewModel::togglePreviewPlaying,
                             onRequestOverlayPermission = onRequestOverlayPermission,
                             onToggleFloatingOverlay = onToggleFloatingOverlay,
-                            onSelectInjectionMethod = viewModel::setInjectionMethod,
-                            onStartRootDaemon = viewModel::startOrRestartRootDaemon,
-                            onStopRootDaemon = viewModel::stopRootDaemon,
-                            onOpenRootTab = { currentTab = VirtualCamTab.ROOT }
+                            onAutoSetup = viewModel::runOneTapAutoSetup,
+                            onInstallFfmpeg = viewModel::installFfmpeg,
+                            onToggleSetupGuide = viewModel::setSetupGuideVisible,
+                            onCopiedFeedback = viewModel::showFeedback
                         )
 
                         VirtualCamTab.APPS -> ScopesScreen(

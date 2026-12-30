@@ -24,6 +24,7 @@ object RootDaemonScriptBuilder {
             appendLine("VCAM_LOOP=${if (config.loopVideo) 1 else 0}")
             appendLine("VCAM_MIRROR=${if (config.mirrorHorizontal) 1 else 0}")
             appendLine("VCAM_ROTATION=${config.rotationDegrees}")
+            appendLine("VCAM_SPEED=${config.playbackSpeed.coerceIn(0.5f, 2.0f)}")
             appendLine("VCAM_METHOD=${config.injectionMethod.wireValue}")
             appendLine("VCAM_V4L2_NODE=${RootShellExecutor.shellQuote(config.v4l2DevicePath)}")
             appendLine("VCAM_ALSA_NODE=${RootShellExecutor.shellQuote(config.alsaDevicePath)}")
@@ -101,6 +102,11 @@ find_ffmpeg() {
             return 0
         fi
     done
+    found=$(find /data/adb/modules -maxdepth 4 -type f -name ffmpeg 2>/dev/null | head -n 1)
+    if [ -n "${'$'}found" ] && [ -x "${'$'}found" ]; then
+        echo "${'$'}found"
+        return 0
+    fi
     return 1
 }
 
@@ -171,7 +177,13 @@ build_vf_filter() {
     mir="${'$'}2"
     tw="${'$'}3"
     th="${'$'}4"
+    spd="${'$'}5"
     vf="scale=${'$'}tw:${'$'}th:force_original_aspect_ratio=increase,crop=${'$'}tw:${'$'}th"
+    case "${'$'}spd" in
+        0.5*) vf="setpts=2.0*PTS,${'$'}vf" ;;
+        1.5*) vf="setpts=0.667*PTS,${'$'}vf" ;;
+        2*) vf="setpts=0.5*PTS,${'$'}vf" ;;
+    esac
     if [ "${'$'}mir" = "1" ]; then
         vf="${'$'}vf,hflip"
     fi
@@ -236,7 +248,7 @@ while true; do
         fi
     fi
 
-    SIG="${'$'}VCAM_ENABLED|${'$'}VCAM_BYPASS|${'$'}TARGET_ACTIVE|${'$'}VCAM_METHOD|${'$'}VCAM_MEDIA_PATH|${'$'}VCAM_MEDIA_KIND|${'$'}VCAM_V4L2_NODE|${'$'}VCAM_ALSA_NODE|${'$'}VCAM_VIDEO_AUDIO|${'$'}VCAM_MAIN_MIC|${'$'}VCAM_LOOP|${'$'}VCAM_MIRROR|${'$'}VCAM_ROTATION|${'$'}VCAM_TARGET_WIDTH|${'$'}VCAM_TARGET_HEIGHT|${'$'}VCAM_TARGET_FPS|${'$'}VCAM_UPDATED_AT"
+    SIG="${'$'}VCAM_ENABLED|${'$'}VCAM_BYPASS|${'$'}TARGET_ACTIVE|${'$'}VCAM_METHOD|${'$'}VCAM_MEDIA_PATH|${'$'}VCAM_MEDIA_KIND|${'$'}VCAM_V4L2_NODE|${'$'}VCAM_ALSA_NODE|${'$'}VCAM_VIDEO_AUDIO|${'$'}VCAM_MAIN_MIC|${'$'}VCAM_LOOP|${'$'}VCAM_MIRROR|${'$'}VCAM_ROTATION|${'$'}VCAM_SPEED|${'$'}VCAM_TARGET_WIDTH|${'$'}VCAM_TARGET_HEIGHT|${'$'}VCAM_TARGET_FPS|${'$'}VCAM_UPDATED_AT"
 
     if [ "${'$'}SIG" != "${'$'}LAST_SIG" ]; then
         LAST_SIG="${'$'}SIG"
@@ -253,7 +265,7 @@ while true; do
                         chmod 666 "${'$'}VCAM_V4L2_NODE" 2>/dev/null
                         chcon u:object_r:video_device:s0 "${'$'}VCAM_V4L2_NODE" 2>/dev/null
                         if [ -n "${'$'}FFMPEG_BIN" ]; then
-                            VF="$(build_vf_filter "${'$'}VCAM_ROTATION" "${'$'}VCAM_MIRROR" "${'$'}VCAM_TARGET_WIDTH" "${'$'}VCAM_TARGET_HEIGHT")"
+                            VF="$(build_vf_filter "${'$'}VCAM_ROTATION" "${'$'}VCAM_MIRROR" "${'$'}VCAM_TARGET_WIDTH" "${'$'}VCAM_TARGET_HEIGHT" "${'$'}VCAM_SPEED")"
                             if [ "${'$'}VCAM_MEDIA_KIND" = "image" ]; then
                                 "${'$'}FFMPEG_BIN" -loglevel error -loop 1 -re -i "${'$'}VCAM_MEDIA_PATH" -r "${'$'}VCAM_TARGET_FPS" -vf "${'$'}VF" -pix_fmt yuv420p -f v4l2 "${'$'}VCAM_V4L2_NODE" >> "${'$'}LOG_FILE" 2>&1 &
                             else
@@ -264,7 +276,7 @@ while true; do
                                 fi
                             fi
                             echo $! > "${'$'}FFMPEG_PID_FILE"
-                            log "Live stream -> ${'$'}VCAM_V4L2_NODE (${'$'}VCAM_TARGET_WIDTH x ${'$'}VCAM_TARGET_HEIGHT @ ${'$'}VCAM_TARGET_FPS fps, pid=$!)"
+                            log "Live stream -> ${'$'}VCAM_V4L2_NODE (${'$'}VCAM_TARGET_WIDTH x ${'$'}VCAM_TARGET_HEIGHT @ ${'$'}VCAM_TARGET_FPS fps, speed=${'$'}VCAM_SPEED, pid=$!)"
                         else
                             log "ERROR: ffmpeg binary missing — install ffmpeg to stream into ${'$'}VCAM_V4L2_NODE"
                         fi
@@ -299,8 +311,8 @@ done
 
     fun buildMagiskModuleProp(): String = """id=${VirtualCamConstants.MAGISK_MODULE_ID}
 name=JRS V CAM Root Engine
-version=v2.0
-versionCode=2
+version=v2.1
+versionCode=3
 author=JRS V CAM
 description=Boot-persistent direct root virtual camera daemon with V4L2 loopback and SELinux rules.
 """

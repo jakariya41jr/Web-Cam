@@ -32,6 +32,8 @@ data class VirtualCamUiState(
     val isLoadingApps: Boolean = false,
     val isProbingRoot: Boolean = false,
     val isRootActionBusy: Boolean = false,
+    val autoSetupStep: String? = null,
+    val showSetupGuide: Boolean = false,
     val canDrawOverlays: Boolean = false,
     val isImporting: Boolean = false,
     val isPreviewPlaying: Boolean = true,
@@ -60,7 +62,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update {
             it.copy(healthChecks = RootHookController.buildHealthChecks(it.rootEnv, cfg))
         }
-        LogCollector.recordEvent("App", "JRS V CAM ready (method=${cfg.injectionMethod.wireValue})")
+        LogCollector.recordEvent("App", "JRS V CAM ready")
         probeRootEnvironment()
         loadInstalledApps()
         refreshLogs(useRootOverride = true)
@@ -84,23 +86,108 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             val info = RootHookController.probeEnvironment()
             LogCollector.recordEvent(
                 "Root",
-                "granted=${info.rootGranted}, mgr=${info.rootManager}, v4l2Loop=${info.hasV4l2Loopback}, ffmpeg=${info.ffmpegAvailable}"
+                "granted=${info.rootGranted}, mgr=${info.rootManager}, chip=${info.chipVendor}, v4l2Loop=${info.hasV4l2Loopback}, ffmpeg=${info.ffmpegAvailable}"
             )
-            _uiState.update { state ->
-                val preferred = info.preferredLoopbackNode
-                val syncedConfig = if (!preferred.isNullOrBlank() && state.config.v4l2DevicePath != preferred) {
-                    repository.saveConfig(state.config.copy(v4l2DevicePath = preferred))
-                } else {
-                    state.config
+            applyProbedEnv(info)
+        }
+    }
+
+    private fun applyProbedEnv(info: RootEnvironmentInfo) {
+        _uiState.update { state ->
+            val preferred = info.preferredLoopbackNode
+            val nextCfg = repository.saveConfig(
+                state.config.copy(
+                    v4l2DevicePath = preferred ?: state.config.v4l2DevicePath,
+                    lastHookReady = info.isCameraHookReady
+                )
+            )
+            state.copy(
+                config = nextCfg,
+                rootEnv = info,
+                healthChecks = RootHookController.buildHealthChecks(info, nextCfg),
+                isProbingRoot = false
+            )
+        }
+    }
+
+    /**
+     * One-tap automatic root setup:
+     * 1. Probe root
+     * 2. Grant overlay + notification + battery whitelist
+     * 3. Search & load v4l2loopback.ko
+     * 4. Install ffmpeg automatically if Termux exists
+     * 5. Apply SELinux camera policy
+     * 6. Install boot module
+     * 7. Start root daemon & stage media
+     */
+    fun runOneTapAutoSetup() {
+        if (_uiState.value.isRootActionBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRootActionBusy = true, autoSetupStep = "Checking root...") }
+            var env = RootHookController.probeEnvironment()
+            applyProbedEnv(env)
+
+            if (!env.rootGranted) {
+                _uiState.update {
+                    it.copy(
+                        isRootActionBusy = false,
+                        autoSetupStep = null,
+                        feedbackMessage = "Root permission required"
+                    )
                 }
-                state.copy(
-                    config = syncedConfig,
-                    rootEnv = info,
-                    healthChecks = RootHookController.buildHealthChecks(info, syncedConfig),
-                    isProbingRoot = false
+                return@launch
+            }
+
+            _uiState.update { it.copy(autoSetupStep = "Setting permissions...") }
+            RootHookController.grantOverlayAndWhitelist()
+
+            if (!env.hasV4l2Loopback) {
+                _uiState.update { it.copy(autoSetupStep = "Loading camera driver...") }
+                RootHookController.loadV4l2Loopback()
+            }
+
+            if (!env.ffmpegAvailable && env.termuxInstalled) {
+                _uiState.update { it.copy(autoSetupStep = "Installing ffmpeg...") }
+                RootHookController.installFfmpegViaTermux()
+            }
+
+            _uiState.update { it.copy(autoSetupStep = "Applying SELinux rules...") }
+            RootHookController.applySelinuxRules(_uiState.value.config.v4l2DevicePath)
+
+            if (!env.magiskModuleInstalled) {
+                _uiState.update { it.copy(autoSetupStep = "Installing boot module...") }
+                RootHookController.installMagiskModule()
+            }
+
+            _uiState.update { it.copy(autoSetupStep = "Starting engine...") }
+            RootHookController.startDaemon(_uiState.value.config)
+
+            env = RootHookController.probeEnvironment()
+            applyProbedEnv(env)
+
+            val ready = env.isCameraHookReady
+            val msg = when {
+                ready -> "All set! You're ready to go live"
+                !env.hasV4l2Loopback && !env.ffmpegAvailable -> "Driver & ffmpeg missing — see Fix Guide"
+                !env.hasV4l2Loopback -> "v4l2loopback.ko missing on kernel — see Fix Guide"
+                else -> "ffmpeg missing — see Fix Guide"
+            }
+
+            _uiState.update {
+                it.copy(
+                    isRootActionBusy = false,
+                    autoSetupStep = null,
+                    canDrawOverlays = Settings.canDrawOverlays(appContext),
+                    showSetupGuide = !ready,
+                    feedbackMessage = msg
                 )
             }
+            refreshLogs()
         }
+    }
+
+    fun setSetupGuideVisible(visible: Boolean) {
+        _uiState.update { it.copy(showSetupGuide = visible) }
     }
 
     fun loadInstalledApps() {
@@ -115,6 +202,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         when (action) {
             HealthFixAction.PROBE_ROOT -> probeRootEnvironment()
             HealthFixAction.LOAD_V4L2 -> loadV4l2Loopback()
+            HealthFixAction.INSTALL_FFMPEG -> installFfmpeg()
             HealthFixAction.APPLY_SELINUX -> applySelinuxRules()
             HealthFixAction.START_DAEMON -> startOrRestartRootDaemon()
             HealthFixAction.GRANT_SETUP -> grantRootOverlayAndWhitelist()
@@ -127,18 +215,33 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(isRootActionBusy = true) }
             val res = RootHookController.loadV4l2Loopback()
             val env = RootHookController.probeEnvironment()
-            _uiState.update { state ->
-                val nextCfg = env.preferredLoopbackNode?.let {
-                    repository.saveConfig(state.config.copy(v4l2DevicePath = it))
-                } ?: state.config
-                state.copy(
-                    config = nextCfg,
-                    rootEnv = env,
-                    healthChecks = RootHookController.buildHealthChecks(env, nextCfg),
+            applyProbedEnv(env)
+            _uiState.update {
+                it.copy(
                     isRootActionBusy = false,
                     feedbackMessage = res.fold(
-                        onSuccess = { it },
-                        onFailure = { "v4l2loopback.ko missing on kernel" }
+                        onSuccess = { msg -> msg },
+                        onFailure = { "v4l2loopback.ko missing on this kernel" }
+                    )
+                )
+            }
+            refreshLogs()
+        }
+    }
+
+    fun installFfmpeg() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRootActionBusy = true, autoSetupStep = "Installing ffmpeg...") }
+            val res = RootHookController.installFfmpegViaTermux()
+            val env = RootHookController.probeEnvironment()
+            applyProbedEnv(env)
+            _uiState.update {
+                it.copy(
+                    isRootActionBusy = false,
+                    autoSetupStep = null,
+                    feedbackMessage = res.fold(
+                        onSuccess = { msg -> msg },
+                        onFailure = { err -> err.message ?: "ffmpeg install failed" }
                     )
                 )
             }
@@ -151,13 +254,12 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(isRootActionBusy = true) }
             val res = RootHookController.applySelinuxRules(_uiState.value.config.v4l2DevicePath)
             val env = RootHookController.probeEnvironment()
-            _uiState.update { state ->
-                state.copy(
-                    rootEnv = env,
-                    healthChecks = RootHookController.buildHealthChecks(env, state.config),
+            applyProbedEnv(env)
+            _uiState.update {
+                it.copy(
                     isRootActionBusy = false,
                     feedbackMessage = res.fold(
-                        onSuccess = { it },
+                        onSuccess = { msg -> msg },
                         onFailure = { it.message ?: "SELinux failed" }
                     )
                 )
@@ -172,13 +274,15 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             val cfg = _uiState.value.config
             val res = RootHookController.startDaemon(cfg)
             val env = RootHookController.probeEnvironment()
-            _uiState.update { state ->
-                state.copy(
-                    rootEnv = env,
-                    healthChecks = RootHookController.buildHealthChecks(env, state.config),
+            applyProbedEnv(env)
+            _uiState.update {
+                it.copy(
                     isRootActionBusy = false,
                     feedbackMessage = res.fold(
-                        onSuccess = { pid -> "Engine running (PID ${pid ?: env.daemonPid ?: "OK"})" },
+                        onSuccess = { pid ->
+                            if (env.isCameraHookReady) "Live engine running (PID ${pid ?: env.daemonPid ?: "OK"})"
+                            else "Daemon standby — driver/ffmpeg missing"
+                        },
                         onFailure = { err -> err.message ?: "Start failed" }
                     )
                 )
@@ -192,10 +296,9 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(isRootActionBusy = true) }
             val res = RootHookController.stopDaemon()
             val env = RootHookController.probeEnvironment()
-            _uiState.update { state ->
-                state.copy(
-                    rootEnv = env,
-                    healthChecks = RootHookController.buildHealthChecks(env, state.config),
+            applyProbedEnv(env)
+            _uiState.update {
+                it.copy(
                     isRootActionBusy = false,
                     feedbackMessage = res.fold(
                         onSuccess = { "Engine stopped" },
@@ -216,7 +319,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                     isRootActionBusy = false,
                     canDrawOverlays = Settings.canDrawOverlays(appContext),
                     feedbackMessage = res.fold(
-                        onSuccess = { it },
+                        onSuccess = { msg -> msg },
                         onFailure = { it.message ?: "Setup failed" }
                     )
                 )
@@ -267,13 +370,12 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(isRootActionBusy = true) }
             val res = RootHookController.installMagiskModule()
             val env = RootHookController.probeEnvironment()
-            _uiState.update { state ->
-                state.copy(
-                    rootEnv = env,
-                    healthChecks = RootHookController.buildHealthChecks(env, state.config),
+            applyProbedEnv(env)
+            _uiState.update {
+                it.copy(
                     isRootActionBusy = false,
                     feedbackMessage = res.fold(
-                        onSuccess = { it },
+                        onSuccess = { msg -> msg },
                         onFailure = { it.message ?: "Install failed" }
                     )
                 )
@@ -287,10 +389,9 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(isRootActionBusy = true) }
             val res = RootHookController.removeMagiskModule()
             val env = RootHookController.probeEnvironment()
-            _uiState.update { state ->
-                state.copy(
-                    rootEnv = env,
-                    healthChecks = RootHookController.buildHealthChecks(env, state.config),
+            applyProbedEnv(env)
+            _uiState.update {
+                it.copy(
                     isRootActionBusy = false,
                     feedbackMessage = res.fold(
                         onSuccess = { "Boot module removed" },
@@ -320,24 +421,31 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         updateConfigAndSync(syncRoot = true) { copy(targetFps = fps) }
     }
 
+    fun cycleSpeed() {
+        val speeds = listOf(0.5f, 1.0f, 1.5f, 2.0f)
+        val curr = _uiState.value.config.playbackSpeed
+        val idx = speeds.indexOfFirst { kotlin.math.abs(it - curr) < 0.05f }
+        val next = speeds[(idx + 1) % speeds.size]
+        updateConfigAndSync(syncRoot = true) { copy(playbackSpeed = next) }
+    }
+
     fun importMedia(uri: Uri, hintKind: MediaKind? = null) {
         viewModelScope.launch {
             _uiState.update { it.copy(isImporting = true, feedbackMessage = null) }
             val result = repository.importMedia(uri, hintKind)
             result.fold(
                 onSuccess = { mediaInfo ->
+                    val env = _uiState.value.rootEnv
                     val updated = repository.saveConfig(
                         _uiState.value.config.copy(
-                            enabled = true,
+                            enabled = env.isCameraHookReady,
                             forceBypass = false,
+                            lastHookReady = env.isCameraHookReady,
                             selectedMedia = mediaInfo
                         )
                     )
-                    var stageMsg = "Loaded ${mediaInfo.displayName}"
-                    if (_uiState.value.rootEnv.rootGranted) {
-                        RootHookController.stageMediaAndSyncConfig(updated).onSuccess {
-                            stageMsg = "Ready: ${mediaInfo.displayName}"
-                        }
+                    if (env.rootGranted) {
+                        RootHookController.stageMediaAndSyncConfig(updated)
                     }
                     _uiState.update { state ->
                         state.copy(
@@ -345,7 +453,11 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                             healthChecks = RootHookController.buildHealthChecks(state.rootEnv, updated),
                             isImporting = false,
                             isPreviewPlaying = true,
-                            feedbackMessage = stageMsg
+                            feedbackMessage = if (env.isCameraHookReady) {
+                                "Ready: ${mediaInfo.displayName}"
+                            } else {
+                                "Loaded! Tap Auto Setup to go live"
+                            }
                         )
                     }
                     refreshLogs()
@@ -386,13 +498,18 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setEnabled(enabled: Boolean) {
+        val env = _uiState.value.rootEnv
+        if (enabled && !env.isCameraHookReady) {
+            runOneTapAutoSetup()
+            return
+        }
         updateConfigAndSync(syncRoot = true) {
             copy(
                 enabled = enabled,
                 forceBypass = if (enabled) false else forceBypass
             )
         }
-        if (enabled && _uiState.value.rootEnv.rootGranted && !_uiState.value.rootEnv.daemonRunning) {
+        if (enabled && env.rootGranted && !env.daemonRunning) {
             startOrRestartRootDaemon()
         }
     }
@@ -401,12 +518,18 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         val nextBypass = !_uiState.value.config.forceBypass
         updateConfigAndSync(syncRoot = true) {
             copy(
-                enabled = if (!nextBypass) true else enabled,
+                enabled = if (!nextBypass && _uiState.value.rootEnv.isCameraHookReady) true else enabled,
                 forceBypass = nextBypass
             )
         }
         _uiState.update {
-            it.copy(feedbackMessage = if (nextBypass) "Real camera active" else "Virtual camera live")
+            it.copy(
+                feedbackMessage = when {
+                    nextBypass -> "Real camera active"
+                    it.rootEnv.isCameraHookReady -> "Virtual camera live"
+                    else -> "Setup needed first"
+                }
+            )
         }
     }
 
@@ -464,7 +587,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         val preset = _uiState.value.config.appPresets[packageName] ?: return
         updateConfigAndSync(syncRoot = true) {
             copy(
-                enabled = true,
+                enabled = _uiState.value.rootEnv.isCameraHookReady,
                 forceBypass = !preset.virtualModeEnabled,
                 audioEnabled = preset.audioEnabled,
                 micEnabled = preset.micEnabled,
