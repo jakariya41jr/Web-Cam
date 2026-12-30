@@ -339,13 +339,21 @@ private fun VirtualCamAppShell(
                             onCycleRotation = viewModel::cycleRotation,
                             onTogglePreviewPlaying = viewModel::togglePreviewPlaying,
                             onRequestOverlayPermission = onRequestOverlayPermission,
-                            onToggleFloatingOverlay = onToggleFloatingOverlay
+                            onToggleFloatingOverlay = onToggleFloatingOverlay,
+                            onSelectInjectionMethod = viewModel::setInjectionMethod,
+                            onStartRootDaemon = viewModel::startOrRestartRootDaemon,
+                            onStopRootDaemon = viewModel::stopRootDaemon,
+                            onProbeRoot = viewModel::probeRootEnvironment,
+                            onGrantRootSetup = viewModel::grantRootOverlayAndWhitelist
                         )
 
                         VirtualCamTab.SCOPES -> ScopesScreen(
                             config = uiState.config,
-                            onToggleAllowAllScoped = viewModel::setAllowAllScopedApps,
+                            rootGranted = uiState.rootEnv.rootGranted,
+                            isRootBusy = uiState.isRootActionBusy,
+                            onToggleAllowAllTargets = viewModel::setAllowAllTargetApps,
                             onToggleAutoApplyPresets = viewModel::setAutoApplyPresets,
+                            onForceStopTargets = viewModel::forceStopEnabledTargets,
                             onToggleTargetApp = viewModel::toggleTargetApp,
                             onSavePreset = viewModel::saveCurrentAsPreset,
                             onApplyPreset = viewModel::applyPreset,
@@ -356,6 +364,11 @@ private fun VirtualCamAppShell(
 
                         VirtualCamTab.NOTES -> NotesScreen(
                             state = uiState,
+                            onProbeRoot = viewModel::probeRootEnvironment,
+                            onRestartCameraServer = viewModel::restartCameraServer,
+                            onInstallMagiskModule = viewModel::installMagiskModule,
+                            onRemoveMagiskModule = viewModel::removeMagiskModule,
+                            onUpdateV4l2Node = viewModel::setV4l2DevicePath,
                             onToggleUseRootLogs = viewModel::setUseRootLogs,
                             onRefreshLogs = { viewModel.refreshLogs() },
                             onClearLogs = viewModel::clearLogs,

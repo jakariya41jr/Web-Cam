@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledIconButton
@@ -54,8 +55,11 @@ import com.example.model.VirtualCamConfig
 @Composable
 fun ScopesScreen(
     config: VirtualCamConfig,
-    onToggleAllowAllScoped: (Boolean) -> Unit,
+    rootGranted: Boolean,
+    isRootBusy: Boolean,
+    onToggleAllowAllTargets: (Boolean) -> Unit,
     onToggleAutoApplyPresets: (Boolean) -> Unit,
+    onForceStopTargets: () -> Unit,
     onToggleTargetApp: (String) -> Unit,
     onSavePreset: (String) -> Unit,
     onApplyPreset: (String) -> Unit,
@@ -97,23 +101,23 @@ fun ScopesScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text(
-                                    text = "Allow All LSPosed-Scoped Apps",
+                                    text = "Global Root Target Mode",
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Text(
-                                    text = if (config.allowAllScopedApps) {
-                                        "Any app enabled in LSPosed Manager receives the active virtual feed"
+                                    text = if (config.allowAllTargetApps) {
+                                        "Root staging & V4L2 daemon active for any foreground camera app"
                                     } else {
-                                        "Strict mode: only toggled apps below receive virtual camera frames"
+                                        "Strict mode: only toggled apps below are targeted in config.env"
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Switch(
-                                checked = config.allowAllScopedApps,
-                                onCheckedChange = onToggleAllowAllScoped,
-                                modifier = Modifier.testTag("allow_all_scoped_switch")
+                                checked = config.allowAllTargetApps,
+                                onCheckedChange = onToggleAllowAllTargets,
+                                modifier = Modifier.testTag("allow_all_targets_switch")
                             )
                         }
 
@@ -128,7 +132,7 @@ fun ScopesScreen(
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Text(
-                                    text = "Automatically load saved Video Audio, Mic, Mirror & Rotation settings when a target app opens",
+                                    text = "Root daemon watches top foreground app via dumpsys and applies saved preset settings",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -137,6 +141,30 @@ fun ScopesScreen(
                                 checked = config.autoApplyPresets,
                                 onCheckedChange = onToggleAutoApplyPresets,
                                 modifier = Modifier.testTag("auto_apply_presets_switch")
+                            )
+                        }
+
+                        FilledTonalButton(
+                            onClick = onForceStopTargets,
+                            enabled = rootGranted && !isRootBusy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("force_stop_targets_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.StopCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(
+                                text = if (rootGranted) {
+                                    "Force-Stop Enabled Target Apps (Root)"
+                                } else {
+                                    "Root Required to Force-Stop Targets"
+                                }
                             )
                         }
                     }
@@ -180,7 +208,7 @@ fun ScopesScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Add,
-                                    contentDescription = "Add custom package scope"
+                                    contentDescription = "Add custom package target"
                                 )
                             }
                         }
@@ -193,7 +221,7 @@ fun ScopesScreen(
             TargetAppRowCard(
                 scope = scope,
                 preset = config.appPresets[scope.packageName],
-                strictFilteringEnabled = !config.allowAllScopedApps,
+                strictFilteringEnabled = !config.allowAllTargetApps,
                 onToggle = { onToggleTargetApp(scope.packageName) },
                 onSavePreset = { onSavePreset(scope.packageName) },
                 onApplyPreset = { onApplyPreset(scope.packageName) },
@@ -298,12 +326,13 @@ private fun TargetAppRowCard(
                     if (!scope.isBuiltIn) {
                         IconButton(
                             onClick = onRemove,
-                            modifier = Modifier.size(48.dp)
+                            modifier = Modifier.testTag("remove_target_${scope.packageName}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Remove ${scope.displayName}",
-                                tint = MaterialTheme.colorScheme.error
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }

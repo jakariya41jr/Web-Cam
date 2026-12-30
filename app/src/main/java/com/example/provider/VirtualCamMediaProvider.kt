@@ -13,8 +13,8 @@ import java.io.File
 import java.io.FileNotFoundException
 
 /**
- * Exported read-only ContentProvider bridging the module's internal media cache
- * to hooked camera target apps under Android 11–15+ scoped storage & SELinux rules.
+ * Exported read-only ContentProvider exposing active media & root configuration
+ * for external root scripts/daemons and local diagnostics under Android 11–15+.
  */
 class VirtualCamMediaProvider : ContentProvider() {
 
@@ -50,9 +50,12 @@ class VirtualCamMediaProvider : ContentProvider() {
             VirtualCamConstants.KEY_LOOP_VIDEO,
             VirtualCamConstants.KEY_MIRROR_HORIZONTAL,
             VirtualCamConstants.KEY_ROTATION_DEGREES,
-            VirtualCamConstants.KEY_ALLOW_ALL_SCOPED,
+            VirtualCamConstants.KEY_ALLOW_ALL_TARGETS,
             VirtualCamConstants.KEY_AUTO_APPLY_PRESETS,
             VirtualCamConstants.KEY_APP_PRESETS_SET,
+            VirtualCamConstants.KEY_INJECTION_METHOD,
+            VirtualCamConstants.KEY_V4L2_DEVICE_PATH,
+            VirtualCamConstants.KEY_ALSA_DEVICE_PATH,
             VirtualCamConstants.KEY_MEDIA_KIND,
             VirtualCamConstants.KEY_MEDIA_MIME,
             VirtualCamConstants.KEY_MEDIA_WIDTH,
@@ -71,9 +74,12 @@ class VirtualCamMediaProvider : ContentProvider() {
                     if (config.loopVideo) 1 else 0,
                     if (config.mirrorHorizontal) 1 else 0,
                     config.rotationDegrees,
-                    if (config.allowAllScopedApps) 1 else 0,
+                    if (config.allowAllTargetApps) 1 else 0,
                     if (config.autoApplyPresets) 1 else 0,
                     encodedPresets,
+                    config.injectionMethod.wireValue,
+                    config.v4l2DevicePath,
+                    config.alsaDevicePath,
                     config.selectedMedia.kind.wireValue,
                     config.selectedMedia.mimeType,
                     config.selectedMedia.width,

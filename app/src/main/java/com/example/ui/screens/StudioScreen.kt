@@ -45,8 +45,11 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Rotate90DegreesCw
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -55,6 +58,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -89,6 +93,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.model.MediaKind
+import com.example.model.RootEnvironmentInfo
+import com.example.model.RootInjectionMethod
 import com.example.model.VirtualCamConfig
 import com.example.ui.VirtualCamUiState
 import java.io.File
@@ -113,6 +119,11 @@ fun StudioScreen(
     onTogglePreviewPlaying: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onToggleFloatingOverlay: (Boolean) -> Unit,
+    onSelectInjectionMethod: (RootInjectionMethod) -> Unit,
+    onStartRootDaemon: () -> Unit,
+    onStopRootDaemon: () -> Unit,
+    onProbeRoot: () -> Unit,
+    onGrantRootSetup: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val config = state.config
@@ -133,9 +144,17 @@ fun StudioScreen(
         ) {
             HookStatusBanner(
                 config = config,
+                rootEnv = state.rootEnv,
+                isProbingRoot = state.isProbingRoot,
+                isRootBusy = state.isRootActionBusy,
                 canDrawOverlays = state.canDrawOverlays,
                 onToggleEnabled = onToggleEnabled,
-                onToggleQuickBypass = onToggleQuickBypass
+                onToggleQuickBypass = onToggleQuickBypass,
+                onSelectInjectionMethod = onSelectInjectionMethod,
+                onStartRootDaemon = onStartRootDaemon,
+                onStopRootDaemon = onStopRootDaemon,
+                onProbeRoot = onProbeRoot,
+                onGrantRootSetup = onGrantRootSetup
             )
 
             ViewfinderPreviewCard(
@@ -183,14 +202,23 @@ fun StudioScreen(
 @Composable
 private fun HookStatusBanner(
     config: VirtualCamConfig,
+    rootEnv: RootEnvironmentInfo,
+    isProbingRoot: Boolean,
+    isRootBusy: Boolean,
     canDrawOverlays: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
-    onToggleQuickBypass: () -> Unit
+    onToggleQuickBypass: () -> Unit,
+    onSelectInjectionMethod: (RootInjectionMethod) -> Unit,
+    onStartRootDaemon: () -> Unit,
+    onStopRootDaemon: () -> Unit,
+    onProbeRoot: () -> Unit,
+    onGrantRootSetup: () -> Unit
 ) {
     val statusColor by animateColorAsState(
         targetValue = when {
             config.forceBypass -> MaterialTheme.colorScheme.tertiary
-            config.isEffectivelyArmed -> MaterialTheme.colorScheme.primary
+            config.isEffectivelyArmed && rootEnv.daemonRunning -> MaterialTheme.colorScheme.primary
+            config.isEffectivelyArmed -> MaterialTheme.colorScheme.secondary
             config.enabled -> MaterialTheme.colorScheme.secondary
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         },
@@ -199,16 +227,17 @@ private fun HookStatusBanner(
 
     val statusTitle = when {
         config.forceBypass -> "BYPASS ACTIVE (ORIGINAL CAMERA)"
-        config.isEffectivelyArmed -> "VIRTUAL FEED ARMED"
+        config.isEffectivelyArmed && rootEnv.daemonRunning -> "ROOT DAEMON ARMED (PID ${rootEnv.daemonPid ?: "ON"})"
+        config.isEffectivelyArmed -> "MEDIA ARMED — START ROOT DAEMON"
         config.enabled -> "AWAITING MEDIA"
-        else -> "INJECTION STANDBY"
+        else -> "DIRECT ROOT STANDBY"
     }
 
     val statusSubtitle = when {
-        config.forceBypass -> "Passing real hardware camera frames cleanly"
-        config.isEffectivelyArmed -> "Injecting ${config.selectedMedia.kind.wireValue} into Camera1 / Camera2 / ImageReader"
-        config.enabled -> "Select a video or photo below to activate stream"
-        else -> "Toggle Virtual Camera on to intercept scoped apps"
+        config.forceBypass -> "Passing original camera cleanly (root daemon paused output)"
+        config.isEffectivelyArmed -> "Method: ${config.injectionMethod.title}"
+        config.enabled -> "Select a video or photo below to stage into /data/local/tmp/virtualcam"
+        else -> "Standalone direct root engine — no LSPosed or Xposed required"
     }
 
     Card(
@@ -276,10 +305,22 @@ private fun HookStatusBanner(
                     label = if (config.isEffectivelyArmed) "MODE: VIRTUAL" else "MODE: BYPASS"
                 )
                 TelemetryPill(
+                    label = if (rootEnv.rootGranted) {
+                        "ROOT: ${rootEnv.rootManager.uppercase(Locale.US)}"
+                    } else if (rootEnv.probed) {
+                        "ROOT: DENIED"
+                    } else {
+                        "ROOT: CHECKING"
+                    }
+                )
+                TelemetryPill(
+                    label = "SELINUX: ${rootEnv.selinuxMode.uppercase(Locale.US)}"
+                )
+                TelemetryPill(
                     label = when {
                         config.overlayRunning -> "OVERLAY: ACTIVE"
                         canDrawOverlays -> "OVERLAY: READY"
-                        else -> "OVERLAY: NO PERMISSION"
+                        else -> "OVERLAY: NEEDED"
                     }
                 )
                 TelemetryPill(
@@ -290,30 +331,65 @@ private fun HookStatusBanner(
                 )
             }
 
+            // Direct Root Injection Method Selector
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                RootInjectionMethod.entries.forEach { method ->
+                    FilterChip(
+                        selected = config.injectionMethod == method,
+                        onClick = { onSelectInjectionMethod(method) },
+                        label = { Text(method.shortLabel) },
+                        modifier = Modifier.testTag("method_chip_${method.wireValue}")
+                    )
+                }
+            }
+
+            // Root Daemon Start/Stop + Re-probe + Bypass Controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                StatusBadgeChip(
-                    icon = if (config.lsposedActive) Icons.Default.Shield else Icons.Default.WarningAmber,
-                    label = if (config.lsposedActive) {
-                        "LSPosed API v${config.xposedApiVersion}"
-                    } else {
-                        "Preview Mode (LSPosed Inactive)"
-                    },
-                    tint = if (config.lsposedActive) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.tertiary
-                    },
-                    modifier = Modifier.weight(1f)
-                )
+                Button(
+                    onClick = if (rootEnv.daemonRunning) onStopRootDaemon else onStartRootDaemon,
+                    enabled = rootEnv.rootGranted && !isRootBusy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("root_daemon_toggle_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (rootEnv.daemonRunning) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                    )
+                ) {
+                    Icon(
+                        imageVector = if (rootEnv.daemonRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            isRootBusy -> "Working..."
+                            rootEnv.daemonRunning -> "Stop Daemon"
+                            else -> "Start Root Daemon"
+                        },
+                        maxLines = 1
+                    )
+                }
 
                 FilledTonalButton(
                     onClick = onToggleQuickBypass,
                     enabled = config.enabled,
-                    modifier = Modifier.testTag("quick_bypass_button"),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("quick_bypass_button"),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = if (config.forceBypass) {
@@ -338,6 +414,59 @@ private fun HookStatusBanner(
                         text = if (config.forceBypass) "Resume" else stringResource(R.string.action_quick_bypass),
                         style = MaterialTheme.typography.labelLarge
                     )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatusBadgeChip(
+                    icon = if (rootEnv.rootGranted) Icons.Default.Shield else Icons.Default.WarningAmber,
+                    label = if (rootEnv.rootGranted) {
+                        "Direct Root Ready • ${rootEnv.v4l2Nodes.size} V4L2 node(s)"
+                    } else {
+                        "Root Required (Grant su in Magisk/KSU/APatch)"
+                    },
+                    tint = if (rootEnv.rootGranted) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.tertiary
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+
+                IconButton(
+                    onClick = onProbeRoot,
+                    enabled = !isProbingRoot,
+                    modifier = Modifier.testTag("probe_root_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Re-check root environment",
+                        tint = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+
+            if (rootEnv.rootGranted && !canDrawOverlays) {
+                OutlinedButton(
+                    onClick = onGrantRootSetup,
+                    enabled = !isRootBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("one_tap_root_setup_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Security,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("One-Tap Root Setup (Overlay & Whitelist)")
                 }
             }
         }
@@ -704,9 +833,7 @@ private fun ViewfinderPreviewCard(
                         if (media.sizeBytes > 0L) {
                             TelemetryPill(label = formatFileSize(media.sizeBytes))
                         }
-                        TelemetryPill(
-                            label = if (config.worldReadableActive) "WORLD_READABLE" else "PROVIDER IPC"
-                        )
+                        TelemetryPill(label = "ROOT STAGING IPC")
                     }
                 }
             }
@@ -843,7 +970,7 @@ private fun MediaPickerDeck(
                 style = MaterialTheme.typography.titleMedium
             )
             Text(
-                text = "Choose any video or photo from your gallery or file provider. VirtualCam automatically copies and bridges it across LSPosed scopes.",
+                text = "Choose any video or photo. VirtualCam copies it locally and stages it to /data/local/tmp/virtualcam for the root daemon & V4L2/ALSA pipeline.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

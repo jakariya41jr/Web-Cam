@@ -1,19 +1,17 @@
 package com.example.diagnostics
 
+import com.example.model.VirtualCamConstants
+import com.example.root.RootShellExecutor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedDeque
 
 /**
- * Lightweight, non-blocking diagnostics log collector.
- * Never executes on the real-time camera/audio hook thread.
- * Supports both non-root in-app logcat / event capture and optional `su` Vector logcat retrieval.
+ * Lightweight, non-blocking diagnostics log collector for direct root VirtualCam.
+ * Pulls internal app events, the root daemon log file, and optional root logcat lines.
  */
 object LogCollector {
     private const val MAX_INTERNAL_LINES = 80
@@ -44,59 +42,44 @@ object LogCollector {
                 collected += events
             }
 
-            collected += ""
-            collected += if (useRoot) {
-                "=== Root Logcat (Vector / VirtualCam) ==="
-            } else {
-                "=== App Logcat (Non-Root) ==="
-            }
-
-            val cmd = if (useRoot) {
-                arrayOf(
-                    "su", "-c",
-                    "logcat -d -t 200 -v time | grep -iE 'VirtualCam|VectorLegacyBridge|XSharedPreferences|Camera|AudioRecord' | tail -n 120"
+            if (useRoot) {
+                collected += ""
+                collected += "=== Root Daemon Log (${VirtualCamConstants.ROOT_DAEMON_LOG_FILE}) ==="
+                val daemonRes = RootShellExecutor.runSu(
+                    "if [ -f ${VirtualCamConstants.ROOT_DAEMON_LOG_FILE} ]; then tail -n 80 ${VirtualCamConstants.ROOT_DAEMON_LOG_FILE}; else echo '(No root daemon log yet)'; fi",
+                    timeoutMs = 3_500L
                 )
-            } else {
-                arrayOf("logcat", "-d", "-t", "120", "-v", "time")
-            }
-
-            val lines = withTimeoutOrNull(3500L) {
-                readCommandOutput(cmd)
-            }
-
-            if (lines == null) {
-                collected += "(Logcat collection timed out)"
-            } else if (lines.isEmpty()) {
-                collected += if (useRoot) {
-                    "(No matching root log lines or root access denied)"
+                if (daemonRes.stdout.isNotBlank()) {
+                    collected += daemonRes.stdout.lines()
                 } else {
-                    "(No recent app log lines)"
+                    collected += "(Root daemon log unavailable: ${daemonRes.stderr.ifBlank { "root denied" }})"
+                }
+
+                collected += ""
+                collected += "=== Root Logcat (Camera / Audio / V4L2 / VirtualCam) ==="
+                val logRes = RootShellExecutor.runSu(
+                    "logcat -d -t 220 -v time | grep -iE 'VirtualCam|RootDaemon|cameraserver|AudioFlinger|AudioRecord|v4l2|ffmpeg' | tail -n 100",
+                    timeoutMs = 4_000L
+                )
+                if (logRes.stdout.isNotBlank()) {
+                    collected += logRes.stdout.lines()
+                } else {
+                    collected += "(No matching root log lines or root access denied)"
                 }
             } else {
-                collected += lines
+                collected += ""
+                collected += "=== App Logcat (Non-Root) ==="
+                val plainRes = RootShellExecutor.runPlain(
+                    arrayOf("logcat", "-d", "-t", "100", "-v", "time"),
+                    timeoutMs = 3_000L
+                )
+                if (plainRes.stdout.isNotBlank()) {
+                    collected += plainRes.stdout.lines()
+                } else {
+                    collected += "(No recent app log lines)"
+                }
             }
             collected
-        }
-    }
-
-    private fun readCommandOutput(cmd: Array<String>): List<String> {
-        var process: Process? = null
-        return try {
-            process = ProcessBuilder(*cmd)
-                .redirectErrorStream(true)
-                .start()
-            val reader = BufferedReader(InputStreamReader(process.inputStream))
-            val result = mutableListOf<String>()
-            var line: String? = reader.readLine()
-            while (line != null && result.size < 200) {
-                result.add(line)
-                line = reader.readLine()
-            }
-            result
-        } catch (t: Throwable) {
-            listOf("(Log reader unavailable: ${t.message ?: t.javaClass.simpleName})")
-        } finally {
-            runCatching { process?.destroy() }
         }
     }
 }

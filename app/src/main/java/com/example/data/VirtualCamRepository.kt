@@ -1,6 +1,5 @@
 package com.example.data
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -14,11 +13,11 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import com.example.model.AppPreset
 import com.example.model.MediaKind
+import com.example.model.RootInjectionMethod
 import com.example.model.SelectedMediaInfo
 import com.example.model.TargetAppScope
 import com.example.model.VirtualCamConfig
 import com.example.model.VirtualCamConstants
-import com.example.xposed.ModuleStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -31,26 +30,12 @@ class VirtualCamRepository(private val context: Context) {
             if (!exists()) mkdirs()
         }
 
-    @Suppress("DEPRECATION")
-    @SuppressLint("WorldReadableFiles")
-    private fun openPreferences(): Pair<SharedPreferences, Boolean> {
-        return try {
-            val prefs = context.getSharedPreferences(
-                VirtualCamConstants.PREFS_NAME,
-                Context.MODE_WORLD_READABLE
-            )
-            prefs to true
-        } catch (_: SecurityException) {
-            val prefs = context.getSharedPreferences(
-                VirtualCamConstants.PREFS_NAME,
-                Context.MODE_PRIVATE
-            )
-            prefs to false
-        }
+    private fun openPreferences(): SharedPreferences {
+        return context.getSharedPreferences(VirtualCamConstants.PREFS_NAME, Context.MODE_PRIVATE)
     }
 
     fun loadConfig(): VirtualCamConfig {
-        val (prefs, worldReadable) = openPreferences()
+        val prefs = openPreferences()
 
         val mediaPath = prefs.getString(VirtualCamConstants.KEY_MEDIA_PATH, "").orEmpty()
         val rawKind = MediaKind.fromWire(prefs.getString(VirtualCamConstants.KEY_MEDIA_KIND, null))
@@ -123,20 +108,29 @@ class VirtualCamRepository(private val context: Context) {
             loopVideo = prefs.getBoolean(VirtualCamConstants.KEY_LOOP_VIDEO, true),
             mirrorHorizontal = prefs.getBoolean(VirtualCamConstants.KEY_MIRROR_HORIZONTAL, false),
             rotationDegrees = prefs.getInt(VirtualCamConstants.KEY_ROTATION_DEGREES, 0),
-            allowAllScopedApps = prefs.getBoolean(VirtualCamConstants.KEY_ALLOW_ALL_SCOPED, true),
+            allowAllTargetApps = prefs.getBoolean(VirtualCamConstants.KEY_ALLOW_ALL_TARGETS, true),
             autoApplyPresets = prefs.getBoolean(VirtualCamConstants.KEY_AUTO_APPLY_PRESETS, true),
             overlayRunning = prefs.getBoolean(VirtualCamConstants.KEY_OVERLAY_RUNNING, false),
+            injectionMethod = RootInjectionMethod.fromWire(
+                prefs.getString(VirtualCamConstants.KEY_INJECTION_METHOD, null)
+            ),
+            v4l2DevicePath = prefs.getString(VirtualCamConstants.KEY_V4L2_DEVICE_PATH, "/dev/video10")
+                .orEmpty()
+                .ifBlank { "/dev/video10" },
+            alsaDevicePath = prefs.getString(VirtualCamConstants.KEY_ALSA_DEVICE_PATH, "/dev/snd/pcmC0D0p")
+                .orEmpty()
+                .ifBlank { "/dev/snd/pcmC0D0p" },
+            targetWidth = prefs.getInt(VirtualCamConstants.KEY_TARGET_WIDTH, 1280).coerceAtLeast(320),
+            targetHeight = prefs.getInt(VirtualCamConstants.KEY_TARGET_HEIGHT, 720).coerceAtLeast(240),
+            targetFps = prefs.getInt(VirtualCamConstants.KEY_TARGET_FPS, 30).coerceIn(15, 60),
             selectedMedia = selectedMedia,
             targetApps = builtInTargets + customTargets,
-            appPresets = presets,
-            worldReadableActive = worldReadable,
-            lsposedActive = ModuleStatus.isModuleActive(),
-            xposedApiVersion = ModuleStatus.getXposedApiVersion()
+            appPresets = presets
         )
     }
 
     fun saveConfig(config: VirtualCamConfig): VirtualCamConfig {
-        val (prefs, worldReadable) = openPreferences()
+        val prefs = openPreferences()
         val enabledSet = config.targetApps.filter { it.isEnabled }.map { it.packageName }.toSet()
         val customSet = config.targetApps.filter { !it.isBuiltIn }.map { it.packageName }.toSet()
         val presetSet = encodeAppPresets(config.appPresets)
@@ -149,9 +143,15 @@ class VirtualCamRepository(private val context: Context) {
             putBoolean(VirtualCamConstants.KEY_LOOP_VIDEO, config.loopVideo)
             putBoolean(VirtualCamConstants.KEY_MIRROR_HORIZONTAL, config.mirrorHorizontal)
             putInt(VirtualCamConstants.KEY_ROTATION_DEGREES, config.rotationDegrees)
-            putBoolean(VirtualCamConstants.KEY_ALLOW_ALL_SCOPED, config.allowAllScopedApps)
+            putBoolean(VirtualCamConstants.KEY_ALLOW_ALL_TARGETS, config.allowAllTargetApps)
             putBoolean(VirtualCamConstants.KEY_AUTO_APPLY_PRESETS, config.autoApplyPresets)
             putBoolean(VirtualCamConstants.KEY_OVERLAY_RUNNING, config.overlayRunning)
+            putString(VirtualCamConstants.KEY_INJECTION_METHOD, config.injectionMethod.wireValue)
+            putString(VirtualCamConstants.KEY_V4L2_DEVICE_PATH, config.v4l2DevicePath)
+            putString(VirtualCamConstants.KEY_ALSA_DEVICE_PATH, config.alsaDevicePath)
+            putInt(VirtualCamConstants.KEY_TARGET_WIDTH, config.targetWidth)
+            putInt(VirtualCamConstants.KEY_TARGET_HEIGHT, config.targetHeight)
+            putInt(VirtualCamConstants.KEY_TARGET_FPS, config.targetFps)
 
             putString(VirtualCamConstants.KEY_MEDIA_KIND, config.selectedMedia.kind.wireValue)
             putString(VirtualCamConstants.KEY_MEDIA_NAME, config.selectedMedia.displayName)
@@ -186,11 +186,7 @@ class VirtualCamRepository(private val context: Context) {
             context.sendBroadcast(intent)
         }
 
-        return config.copy(
-            worldReadableActive = worldReadable,
-            lsposedActive = ModuleStatus.isModuleActive(),
-            xposedApiVersion = ModuleStatus.getXposedApiVersion()
-        )
+        return config
     }
 
     suspend fun importMedia(uri: Uri, hintKind: MediaKind? = null): Result<SelectedMediaInfo> =
@@ -299,7 +295,7 @@ class VirtualCamRepository(private val context: Context) {
                                             runCatching { fmt.getFloat(MediaFormat.KEY_FRAME_RATE) }.getOrDefault(0f)
                                         }
                                 }
-                            } else if (trackMime.startsWith("audio/") && !hasAudioTrack || trackMime.startsWith("audio/") && audioCodec.isBlank()) {
+                            } else if (trackMime.startsWith("audio/") && (!hasAudioTrack || audioCodec.isBlank())) {
                                 hasAudioTrack = true
                                 audioCodec = trackMime
                                 if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {

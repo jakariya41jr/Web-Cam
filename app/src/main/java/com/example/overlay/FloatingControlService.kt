@@ -33,6 +33,12 @@ import com.example.data.VirtualCamRepository
 import com.example.diagnostics.LogCollector
 import com.example.model.VirtualCamConfig
 import com.example.model.VirtualCamConstants
+import com.example.root.RootHookController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
@@ -63,6 +69,7 @@ class FloatingControlService : Service() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var repository: VirtualCamRepository
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var rootView: LinearLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
 
@@ -125,6 +132,7 @@ class FloatingControlService : Service() {
             runCatching { windowManager.removeView(view) }
         }
         rootView = null
+        serviceScope.cancel()
         markOverlayState(false)
         super.onDestroy()
     }
@@ -347,9 +355,10 @@ class FloatingControlService : Service() {
             current.copy(forceBypass = !current.forceBypass)
         }
         repository.saveConfig(updated)
+        serviceScope.launch { RootHookController.syncConfigLive(updated) }
         LogCollector.recordEvent(
             "Overlay",
-            if (updated.isEffectivelyArmed) "Switched to VIRTUAL feed" else "Switched to ORIGINAL / BYPASS"
+            if (updated.isEffectivelyArmed) "Switched to VIRTUAL feed (root synced)" else "Switched to ORIGINAL / BYPASS (root synced)"
         )
         refreshOverlayUi(updated)
     }
@@ -358,6 +367,7 @@ class FloatingControlService : Service() {
         val current = repository.loadConfig()
         val updated = current.copy(audioEnabled = !current.audioEnabled)
         repository.saveConfig(updated)
+        serviceScope.launch { RootHookController.syncConfigLive(updated) }
         LogCollector.recordEvent("Overlay", "Video Sound -> ${if (updated.audioEnabled) "ON" else "OFF"}")
         refreshOverlayUi(updated)
     }
@@ -366,6 +376,7 @@ class FloatingControlService : Service() {
         val current = repository.loadConfig()
         val updated = current.copy(micEnabled = !current.micEnabled)
         repository.saveConfig(updated)
+        serviceScope.launch { RootHookController.syncConfigLive(updated) }
         LogCollector.recordEvent("Overlay", "Main Mic -> ${if (updated.micEnabled) "ON" else "MUTED"}")
         refreshOverlayUi(updated)
     }

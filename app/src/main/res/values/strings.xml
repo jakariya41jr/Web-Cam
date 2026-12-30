@@ -1,9 +1,9 @@
 <resources>
     <string name="app_name">VirtualCam</string>
-    <string name="xposed_description">PCam-style LSPosed Virtual Camera module for Android 11–15+ with in-app video/photo picker, call audio &amp; mic routing, floating quick-switch overlay, and Camera1/Camera2/ImageReader/WebRTC injection.</string>
+    <string name="root_engine_description">Direct root-level Virtual Camera controller for Android 11–15+ with media staging, V4L2/ALSA loopback pipelines, live overlay quick-switch, and Magisk/KernelSU/APatch integration (no LSPosed required).</string>
     <string name="nav_studio">Studio</string>
-    <string name="nav_scopes">Scopes</string>
-    <string name="nav_notes">Notes</string>
+    <string name="nav_scopes">Targets</string>
+    <string name="nav_notes">Root Lab</string>
     <string name="action_pick_video">Pick Video</string>
     <string name="action_pick_photo">Pick Photo</string>
     <string name="action_pick_document">Browse Files</string>
@@ -11,6 +11,6 @@
     <string name="action_quick_bypass">Bypass</string>
     <string name="action_enable_hook">Enable</string>
     <string name="overlay_notification_channel">VirtualCam Overlay Controls</string>
-    <string name="overlay_notification_title">VirtualCam Quick Switch Active</string>
-    <string name="overlay_notification_text">Tap the floating pill to switch between Virtual and Real Camera during calls.</string>
+    <string name="overlay_notification_title">VirtualCam Root Quick Switch Active</string>
+    <string name="overlay_notification_text">Tap the floating pill to switch between Virtual and Original Camera live via root.</string>
 </resources>

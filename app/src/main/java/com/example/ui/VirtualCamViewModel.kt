@@ -9,9 +9,12 @@ import com.example.data.VirtualCamRepository
 import com.example.diagnostics.LogCollector
 import com.example.model.AppPreset
 import com.example.model.MediaKind
+import com.example.model.RootEnvironmentInfo
+import com.example.model.RootInjectionMethod
 import com.example.model.SelectedMediaInfo
 import com.example.model.TargetAppScope
 import com.example.model.VirtualCamConfig
+import com.example.root.RootHookController
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,12 +23,15 @@ import kotlinx.coroutines.launch
 
 data class VirtualCamUiState(
     val config: VirtualCamConfig = VirtualCamConfig(),
+    val rootEnv: RootEnvironmentInfo = RootEnvironmentInfo(),
+    val isProbingRoot: Boolean = false,
+    val isRootActionBusy: Boolean = false,
     val canDrawOverlays: Boolean = false,
     val isImporting: Boolean = false,
     val isPreviewPlaying: Boolean = true,
     val logs: List<String> = emptyList(),
     val isCollectingLogs: Boolean = false,
-    val useRootLogs: Boolean = false,
+    val useRootLogs: Boolean = true,
     val feedbackMessage: String? = null
 )
 
@@ -47,9 +53,10 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         val cfg = _uiState.value.config
         LogCollector.recordEvent(
             "App",
-            "Loaded config: armed=${cfg.isEffectivelyArmed}, lsposed=${cfg.lsposedActive}, worldReadable=${cfg.worldReadableActive}"
+            "Started direct-root mode: method=${cfg.injectionMethod.wireValue}, armed=${cfg.isEffectivelyArmed}"
         )
-        refreshLogs()
+        probeRootEnvironment()
+        refreshLogs(useRootOverride = true)
     }
 
     fun refreshStatus() {
@@ -61,6 +68,183 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                 canDrawOverlays = overlayAllowed
             )
         }
+    }
+
+    fun probeRootEnvironment() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProbingRoot = true) }
+            val info = RootHookController.probeEnvironment()
+            LogCollector.recordEvent(
+                "RootProbe",
+                "granted=${info.rootGranted}, mgr=${info.rootManager}, selinux=${info.selinuxMode}, " +
+                    "daemon=${info.daemonRunning}(pid=${info.daemonPid}), v4l2=${info.v4l2Nodes.size}, ffmpeg=${info.ffmpegAvailable}"
+            )
+            _uiState.update { state ->
+                val syncedConfig = if (info.v4l2Nodes.isNotEmpty() && !info.v4l2Nodes.contains(state.config.v4l2DevicePath)) {
+                    repository.saveConfig(state.config.copy(v4l2DevicePath = info.v4l2Nodes.first()))
+                } else {
+                    state.config
+                }
+                state.copy(
+                    config = syncedConfig,
+                    rootEnv = info,
+                    isProbingRoot = false
+                )
+            }
+        }
+    }
+
+    fun startOrRestartRootDaemon() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRootActionBusy = true) }
+            val cfg = _uiState.value.config
+            val res = RootHookController.startDaemon(cfg)
+            res.fold(
+                onSuccess = { pid ->
+                    val env = RootHookController.probeEnvironment()
+                    _uiState.update {
+                        it.copy(
+                            rootEnv = env,
+                            isRootActionBusy = false,
+                            feedbackMessage = "Root daemon running (PID ${pid ?: env.daemonPid ?: "active"})"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isRootActionBusy = false,
+                            feedbackMessage = "Root daemon failed: ${err.message ?: "Check root permission"}"
+                        )
+                    }
+                }
+            )
+            refreshLogs()
+        }
+    }
+
+    fun stopRootDaemon() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRootActionBusy = true) }
+            val res = RootHookController.stopDaemon()
+            val env = RootHookController.probeEnvironment()
+            _uiState.update {
+                it.copy(
+                    rootEnv = env,
+                    isRootActionBusy = false,
+                    feedbackMessage = res.fold(
+                        onSuccess = { "Root daemon stopped" },
+                        onFailure = { "Stop failed: ${it.message}" }
+                    )
+                )
+            }
+            refreshLogs()
+        }
+    }
+
+    fun grantRootOverlayAndWhitelist() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRootActionBusy = true) }
+            val res = RootHookController.grantOverlayAndWhitelist()
+            _uiState.update {
+                it.copy(
+                    isRootActionBusy = false,
+                    canDrawOverlays = Settings.canDrawOverlays(appContext),
+                    feedbackMessage = res.fold(
+                        onSuccess = { it },
+                        onFailure = { "Root setup failed: ${it.message}" }
+                    )
+                )
+            }
+            refreshLogs()
+        }
+    }
+
+    fun forceStopEnabledTargets() {
+        val enabledPkgs = _uiState.value.config.targetApps
+            .filter { it.isEnabled }
+            .map { it.packageName }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRootActionBusy = true) }
+            val res = RootHookController.forceStopTargetApps(enabledPkgs)
+            _uiState.update {
+                it.copy(
+                    isRootActionBusy = false,
+                    feedbackMessage = res.fold(
+                        onSuccess = { count -> "Force-stopped $count target app(s) via root" },
+                        onFailure = { "Force-stop failed: ${it.message}" }
+                    )
+                )
+            }
+            refreshLogs()
+        }
+    }
+
+    fun restartCameraServer() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRootActionBusy = true) }
+            val res = RootHookController.restartCameraServer()
+            _uiState.update {
+                it.copy(
+                    isRootActionBusy = false,
+                    feedbackMessage = res.fold(
+                        onSuccess = { "Triggered cameraserver restart via root" },
+                        onFailure = { "Restart failed: ${it.message}" }
+                    )
+                )
+            }
+            refreshLogs()
+        }
+    }
+
+    fun installMagiskModule() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRootActionBusy = true) }
+            val res = RootHookController.installMagiskModule()
+            val env = RootHookController.probeEnvironment()
+            _uiState.update {
+                it.copy(
+                    rootEnv = env,
+                    isRootActionBusy = false,
+                    feedbackMessage = res.fold(
+                        onSuccess = { it },
+                        onFailure = { "Module install failed: ${it.message}" }
+                    )
+                )
+            }
+            refreshLogs()
+        }
+    }
+
+    fun removeMagiskModule() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRootActionBusy = true) }
+            val res = RootHookController.removeMagiskModule()
+            val env = RootHookController.probeEnvironment()
+            _uiState.update {
+                it.copy(
+                    rootEnv = env,
+                    isRootActionBusy = false,
+                    feedbackMessage = res.fold(
+                        onSuccess = { "Removed persistent root module" },
+                        onFailure = { "Module remove failed: ${it.message}" }
+                    )
+                )
+            }
+            refreshLogs()
+        }
+    }
+
+    fun setInjectionMethod(method: RootInjectionMethod) {
+        updateConfigAndSync(syncRoot = true) { copy(injectionMethod = method) }
+        LogCollector.recordEvent("RootMethod", "Selected injection method -> ${method.wireValue}")
+    }
+
+    fun setV4l2DevicePath(path: String) {
+        val clean = path.trim()
+        if (clean.isBlank()) return
+        updateConfigAndSync(syncRoot = true) { copy(v4l2DevicePath = clean) }
+        LogCollector.recordEvent("RootNode", "V4L2 node -> $clean")
     }
 
     fun importMedia(uri: Uri, hintKind: MediaKind? = null) {
@@ -81,12 +265,18 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                         "Imported ${mediaInfo.displayName} (${mediaInfo.width}x${mediaInfo.height}, " +
                             "${mediaInfo.fps.toInt()}fps, audio=${mediaInfo.hasAudioTrack}, codec=${mediaInfo.videoCodec.ifBlank { "unknown" }})"
                     )
+                    var stageMsg = "Persisted ${mediaInfo.displayName}"
+                    if (_uiState.value.rootEnv.rootGranted) {
+                        RootHookController.stageMediaAndSyncConfig(updated).onSuccess { staged ->
+                            stageMsg = "Staged ${mediaInfo.displayName} to $staged"
+                        }
+                    }
                     _uiState.update {
                         it.copy(
                             config = updated,
                             isImporting = false,
                             isPreviewPlaying = true,
-                            feedbackMessage = "Persisted ${mediaInfo.displayName} to module storage"
+                            feedbackMessage = stageMsg
                         )
                     }
                     refreshLogs()
@@ -115,6 +305,9 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                     selectedMedia = SelectedMediaInfo()
                 )
             )
+            if (_uiState.value.rootEnv.rootGranted) {
+                RootHookController.syncConfigLive(updated)
+            }
             LogCollector.recordEvent("Media", "Cleared persisted virtual media")
             _uiState.update {
                 it.copy(
@@ -127,65 +320,65 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setEnabled(enabled: Boolean) {
-        updateConfig {
+        updateConfigAndSync(syncRoot = true) {
             copy(
                 enabled = enabled,
                 forceBypass = if (enabled) false else forceBypass
             )
         }
-        LogCollector.recordEvent("Control", "Virtual Camera ${if (enabled) "ENABLED" else "STANDBY"}")
+        LogCollector.recordEvent("Control", "Root Virtual Camera ${if (enabled) "ENABLED" else "STANDBY"}")
     }
 
     fun toggleQuickBypass() {
         val current = _uiState.value.config
         val nextBypass = !current.forceBypass
-        updateConfig { copy(forceBypass = nextBypass) }
-        LogCollector.recordEvent("Control", if (nextBypass) "Bypass ON (Real Camera)" else "Bypass OFF (Virtual Feed)")
+        updateConfigAndSync(syncRoot = true) { copy(forceBypass = nextBypass) }
+        LogCollector.recordEvent("Control", if (nextBypass) "Bypass ON (Original Camera)" else "Bypass OFF (Virtual Feed)")
         _uiState.update {
             it.copy(
                 feedbackMessage = if (nextBypass) {
-                    "Bypass active: original camera passed through"
+                    "Bypass active: root daemon paused virtual output"
                 } else {
-                    "Bypass released: virtual feed resumed"
+                    "Bypass released: root virtual feed resumed"
                 }
             )
         }
     }
 
     fun setAudioEnabled(enabled: Boolean) {
-        updateConfig { copy(audioEnabled = enabled) }
+        updateConfigAndSync(syncRoot = true) { copy(audioEnabled = enabled) }
         LogCollector.recordEvent("Audio", "Video Audio -> ${if (enabled) "ON" else "OFF"}")
     }
 
     fun setMicEnabled(enabled: Boolean) {
-        updateConfig { copy(micEnabled = enabled) }
+        updateConfigAndSync(syncRoot = true) { copy(micEnabled = enabled) }
         LogCollector.recordEvent("Audio", "Main Mic -> ${if (enabled) "ON" else "MUTED"}")
     }
 
     fun setLoopVideo(loop: Boolean) {
-        updateConfig { copy(loopVideo = loop) }
+        updateConfigAndSync(syncRoot = true) { copy(loopVideo = loop) }
     }
 
     fun setMirrorHorizontal(mirror: Boolean) {
-        updateConfig { copy(mirrorHorizontal = mirror) }
+        updateConfigAndSync(syncRoot = true) { copy(mirrorHorizontal = mirror) }
     }
 
     fun cycleRotation() {
         val current = _uiState.value.config.rotationDegrees
         val next = (current + 90) % 360
-        updateConfig { copy(rotationDegrees = next) }
+        updateConfigAndSync(syncRoot = true) { copy(rotationDegrees = next) }
     }
 
     fun togglePreviewPlaying() {
         _uiState.update { it.copy(isPreviewPlaying = !it.isPreviewPlaying) }
     }
 
-    fun setAllowAllScopedApps(allow: Boolean) {
-        updateConfig { copy(allowAllScopedApps = allow) }
+    fun setAllowAllTargetApps(allow: Boolean) {
+        updateConfigAndSync(syncRoot = true) { copy(allowAllTargetApps = allow) }
     }
 
     fun setAutoApplyPresets(autoApply: Boolean) {
-        updateConfig { copy(autoApplyPresets = autoApply) }
+        updateConfigAndSync(syncRoot = true) { copy(autoApplyPresets = autoApply) }
         LogCollector.recordEvent("Presets", "Auto-apply per-app presets -> $autoApply")
     }
 
@@ -200,7 +393,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             mirrorHorizontal = cfg.mirrorHorizontal,
             rotationDegrees = cfg.rotationDegrees
         )
-        updateConfig {
+        updateConfigAndSync(syncRoot = true) {
             copy(appPresets = appPresets + (packageName to preset))
         }
         LogCollector.recordEvent(
@@ -212,7 +405,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
 
     fun applyPreset(packageName: String) {
         val preset = _uiState.value.config.appPresets[packageName] ?: return
-        updateConfig {
+        updateConfigAndSync(syncRoot = true) {
             copy(
                 enabled = true,
                 forceBypass = !preset.virtualModeEnabled,
@@ -228,7 +421,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun deletePreset(packageName: String) {
-        updateConfig {
+        updateConfigAndSync(syncRoot = true) {
             copy(appPresets = appPresets - packageName)
         }
         LogCollector.recordEvent("Presets", "Removed preset for $packageName")
@@ -236,7 +429,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun toggleTargetApp(packageName: String) {
-        updateConfig {
+        updateConfigAndSync(syncRoot = true) {
             copy(
                 targetApps = targetApps.map { scope ->
                     if (scope.packageName == packageName) {
@@ -261,7 +454,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         val current = _uiState.value.config
         if (current.targetApps.any { it.packageName == pkg }) {
             _uiState.update {
-                it.copy(feedbackMessage = "$pkg is already in target scopes")
+                it.copy(feedbackMessage = "$pkg is already in target apps")
             }
             return
         }
@@ -272,13 +465,13 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             isEnabled = true,
             isBuiltIn = false
         )
-        updateConfig { copy(targetApps = targetApps + newScope) }
-        LogCollector.recordEvent("Scopes", "Added custom scope $pkg")
-        _uiState.update { it.copy(feedbackMessage = "Added $pkg to target scopes") }
+        updateConfigAndSync(syncRoot = true) { copy(targetApps = targetApps + newScope) }
+        LogCollector.recordEvent("Targets", "Added custom target $pkg")
+        _uiState.update { it.copy(feedbackMessage = "Added $pkg to root target apps") }
     }
 
     fun removeCustomTargetApp(packageName: String) {
-        updateConfig {
+        updateConfigAndSync(syncRoot = true) {
             copy(
                 targetApps = targetApps.filterNot { it.packageName == packageName && !it.isBuiltIn },
                 appPresets = appPresets - packageName
@@ -323,13 +516,21 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(feedbackMessage = null) }
     }
 
-    private fun updateConfig(transform: VirtualCamConfig.() -> VirtualCamConfig) {
+    private fun updateConfigAndSync(
+        syncRoot: Boolean,
+        transform: VirtualCamConfig.() -> VirtualCamConfig
+    ) {
         val next = repository.saveConfig(_uiState.value.config.transform())
         _uiState.update {
             it.copy(
                 config = next,
                 canDrawOverlays = Settings.canDrawOverlays(appContext)
             )
+        }
+        if (syncRoot && _uiState.value.rootEnv.rootGranted) {
+            viewModelScope.launch {
+                RootHookController.syncConfigLive(next)
+            }
         }
     }
 }

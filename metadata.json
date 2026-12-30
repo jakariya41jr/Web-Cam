@@ -1,6 +1,6 @@
 {
   "name": "VirtualCam",
-  "description": "LSPosed Virtual Camera prototype module for Android 11-15+ with an in-app media picker, live viewfinder preview, and Camera1/Camera2/Surface hooks.",
+  "description": "Direct root-level Virtual Camera controller for Android 11-15+ with media staging, V4L2/ALSA loopback daemon, live overlay switch, and Magisk/KernelSU/APatch support (no LSPosed).",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -66,9 +66,6 @@ android {
 }
 
 dependencies {
-  // Xposed / LSPosed Framework API (compileOnly so it is provided by LSPosed at runtime)
-  compileOnly("de.robv.android.xposed:api:82")
-
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.compose.material.icons.core)
