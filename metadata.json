@@ -1,6 +1,6 @@
 {
-  "name": "VirtualCam",
-  "description": "Direct root-level Virtual Camera controller for Android 11-15+ with media staging, V4L2/ALSA loopback daemon, live overlay switch, and Magisk/KernelSU/APatch support (no LSPosed).",
+  "name": "JRS V CAM",
+  "description": "Direct root virtual camera controller for Android with media staging, V4L2/ALSA loopback engine, target app picker, and floating quick-switch overlay.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

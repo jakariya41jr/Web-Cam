@@ -14,33 +14,65 @@ enum class MediaKind(val wireValue: String) {
 enum class RootInjectionMethod(
     val wireValue: String,
     val title: String,
-    val shortLabel: String,
-    val description: String
+    val shortLabel: String
 ) {
     V4L2_LOOPBACK(
         wireValue = "v4l2_loopback",
-        title = "V4L2 Loopback (/dev/video*)",
-        shortLabel = "V4L2",
-        description = "Feeds real video/photo frames via root ffmpeg into a kernel v4l2loopback camera node."
+        title = "V4L2 Loopback",
+        shortLabel = "V4L2"
     ),
     CAMERA_HAL_STAGING(
         wireValue = "hal_staging",
-        title = "Root HAL & Media Staging",
-        shortLabel = "HAL Stage",
-        description = "Stages active media & config.env to /data/local/tmp/virtualcam with root permissions & SELinux context."
+        title = "HAL Stage",
+        shortLabel = "Stage"
     ),
     ALSA_AUDIO_LOOP(
         wireValue = "alsa_audio",
-        title = "V4L2 + ALSA Audio Loopback",
-        shortLabel = "V4L2+ALSA",
-        description = "Drives both kernel camera node and snd-aloop PCM capture node when available."
+        title = "V4L2 + Audio",
+        shortLabel = "V4L2+Aud"
     );
 
     companion object {
         fun fromWire(value: String?): RootInjectionMethod =
-            entries.firstOrNull { it.wireValue == value } ?: CAMERA_HAL_STAGING
+            entries.firstOrNull { it.wireValue == value } ?: V4L2_LOOPBACK
     }
 }
+
+data class V4l2NodeInfo(
+    val path: String,
+    val name: String = "",
+    val isLoopback: Boolean = false
+)
+
+enum class HealthStatus {
+    PASS,
+    WARN,
+    FAIL
+}
+
+enum class HealthFixAction {
+    NONE,
+    PROBE_ROOT,
+    LOAD_V4L2,
+    APPLY_SELINUX,
+    START_DAEMON,
+    GRANT_SETUP
+}
+
+data class HookHealthCheck(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val status: HealthStatus,
+    val fixLabel: String? = null,
+    val fixAction: HealthFixAction = HealthFixAction.NONE
+)
+
+data class InstalledAppInfo(
+    val packageName: String,
+    val label: String,
+    val isSystem: Boolean = false
+)
 
 data class RootEnvironmentInfo(
     val probed: Boolean = false,
@@ -52,16 +84,28 @@ data class RootEnvironmentInfo(
     val daemonRunning: Boolean = false,
     val daemonPid: Int? = null,
     val ffmpegAvailable: Boolean = false,
+    val ffmpegPath: String = "",
     val tinyplayAvailable: Boolean = false,
     val v4l2Nodes: List<String> = emptyList(),
+    val v4l2NodeDetails: List<V4l2NodeInfo> = emptyList(),
+    val v4l2ModulePath: String = "",
     val alsaCaptureNodes: List<String> = emptyList(),
+    val cameraServiceCount: Int = 0,
     val magiskModuleInstalled: Boolean = false,
     val activeStagedPath: String = "",
     val lastProbeAtMs: Long = 0L,
     val lastError: String? = null
 ) {
-    val hasV4l2Loopback: Boolean get() = v4l2Nodes.isNotEmpty()
-    val hasAlsaLoopback: Boolean get() = alsaCaptureNodes.isNotEmpty()
+    val hasV4l2Loopback: Boolean
+        get() = v4l2NodeDetails.any { it.isLoopback }
+    val hasAnyVideoNode: Boolean
+        get() = v4l2Nodes.isNotEmpty()
+    val hasAlsaLoopback: Boolean
+        get() = alsaCaptureNodes.isNotEmpty()
+    val isCameraHookReady: Boolean
+        get() = rootGranted && hasV4l2Loopback && ffmpegAvailable
+    val preferredLoopbackNode: String?
+        get() = v4l2NodeDetails.firstOrNull { it.isLoopback }?.path
 }
 
 data class TargetAppScope(
@@ -115,22 +159,22 @@ data class SelectedMediaInfo(
 
         if (!hasAudioTrack) {
             warnings += VideoPreCheckWarning(
-                title = "No Audio Track Found",
-                detail = "Selected video has no audio stream. Video Audio injection will remain silent.",
+                title = "No Audio Track",
+                detail = "Video is silent.",
                 isSevere = false
             )
         }
         val maxDim = maxOf(width, height)
         if (maxDim > 1920) {
             warnings += VideoPreCheckWarning(
-                title = "High Resolution (${width}×${height})",
-                detail = "Above 1080p can stall ffmpeg/V4L2 or WebRTC encoders. 720p or 1080p MP4 is recommended.",
+                title = "${width}×${height} High Res",
+                detail = "Use 720p/1080p for smooth fps.",
                 isSevere = true
             )
         } else if (width > 0 && height > 0 && (width % 2 != 0 || height % 2 != 0)) {
             warnings += VideoPreCheckWarning(
-                title = "Odd Dimensions (${width}×${height})",
-                detail = "YUV420 pipelines require even width/height; frames will be padded/scaled.",
+                title = "Odd Size (${width}×${height})",
+                detail = "Auto-scaled to even YUV.",
                 isSevere = false
             )
         }
@@ -139,22 +183,22 @@ data class SelectedMediaInfo(
             !videoCodec.contains("h264", ignoreCase = true)
         ) {
             warnings += VideoPreCheckWarning(
-                title = "Non-H.264 Codec ($videoCodec)",
-                detail = "H.264/AVC (.mp4) gives lowest CPU overhead for root ffmpeg/V4L2 streaming.",
+                title = "Codec: ${videoCodec.substringAfter('/')}",
+                detail = "H.264 MP4 is fastest.",
                 isSevere = false
             )
         }
         if (fps > 0f && (fps < 12f || fps > 45f)) {
             warnings += VideoPreCheckWarning(
-                title = "Unusual Frame Rate (${fps.toInt()} fps)",
-                detail = "Target video call apps expect 24–30 fps for stable pacing.",
+                title = "${fps.toInt()} FPS",
+                detail = "24–30 fps is best.",
                 isSevere = false
             )
         }
         if (videoRotationDegrees != 0) {
             warnings += VideoPreCheckWarning(
-                title = "Embedded Video Rotation (${videoRotationDegrees}°)",
-                detail = "If preview appears sideways in calls, adjust Sensor Orientation to compensate.",
+                title = "Rotated ${videoRotationDegrees}°",
+                detail = "Tap Rotate if sideways.",
                 isSevere = false
             )
         }
@@ -173,7 +217,7 @@ data class VirtualCamConfig(
     val allowAllTargetApps: Boolean = true,
     val autoApplyPresets: Boolean = true,
     val overlayRunning: Boolean = false,
-    val injectionMethod: RootInjectionMethod = RootInjectionMethod.CAMERA_HAL_STAGING,
+    val injectionMethod: RootInjectionMethod = RootInjectionMethod.V4L2_LOOPBACK,
     val v4l2DevicePath: String = "/dev/video10",
     val alsaDevicePath: String = "/dev/snd/pcmC0D0p",
     val targetWidth: Int = 1280,
@@ -188,25 +232,26 @@ data class VirtualCamConfig(
 }
 
 object VirtualCamConstants {
-    const val MODULE_PACKAGE = "com.aistudio.virtualcam.xkpzqm"
-    const val PREFS_NAME = "virtualcam_root_prefs"
+    const val APP_NAME = "JRS V CAM"
+    const val MODULE_PACKAGE = "com.jrs.vcam"
+    const val PREFS_NAME = "jrs_vcam_prefs"
     const val PROVIDER_AUTHORITY = "$MODULE_PACKAGE.provider"
     const val ACTIVE_MEDIA_URI = "content://$PROVIDER_AUTHORITY/active_media"
     const val ACTIVE_CONFIG_URI = "content://$PROVIDER_AUTHORITY/config"
     const val ACTION_CONFIG_CHANGED = "$MODULE_PACKAGE.ACTION_CONFIG_CHANGED"
 
     // Direct Root Filesystem Staging Paths
-    const val ROOT_WORK_DIR = "/data/local/tmp/virtualcam"
+    const val ROOT_WORK_DIR = "/data/local/tmp/jrs_vcam"
     const val ROOT_CONFIG_FILE = "$ROOT_WORK_DIR/config.env"
     const val ROOT_PRESETS_FILE = "$ROOT_WORK_DIR/presets.conf"
     const val ROOT_ACTIVE_PRESET_FILE = "$ROOT_WORK_DIR/active_preset.env"
-    const val ROOT_DAEMON_SCRIPT = "$ROOT_WORK_DIR/vcam_root_daemon.sh"
-    const val ROOT_DAEMON_PID_FILE = "$ROOT_WORK_DIR/vcam_root_daemon.pid"
-    const val ROOT_FFMPEG_PID_FILE = "$ROOT_WORK_DIR/vcam_ffmpeg.pid"
-    const val ROOT_AUDIO_PID_FILE = "$ROOT_WORK_DIR/vcam_audio.pid"
-    const val ROOT_DAEMON_LOG_FILE = "$ROOT_WORK_DIR/vcam_root_daemon.log"
+    const val ROOT_DAEMON_SCRIPT = "$ROOT_WORK_DIR/jrs_vcam_daemon.sh"
+    const val ROOT_DAEMON_PID_FILE = "$ROOT_WORK_DIR/jrs_vcam_daemon.pid"
+    const val ROOT_FFMPEG_PID_FILE = "$ROOT_WORK_DIR/jrs_vcam_ffmpeg.pid"
+    const val ROOT_AUDIO_PID_FILE = "$ROOT_WORK_DIR/jrs_vcam_audio.pid"
+    const val ROOT_DAEMON_LOG_FILE = "$ROOT_WORK_DIR/jrs_vcam_daemon.log"
     const val ROOT_STAGED_MEDIA_PREFIX = "active_media."
-    const val MAGISK_MODULE_ID = "virtualcam_root"
+    const val MAGISK_MODULE_ID = "jrs_vcam_root"
     const val MAGISK_MODULE_DIR = "/data/adb/modules/$MAGISK_MODULE_ID"
 
     // Preference Keys
@@ -248,15 +293,14 @@ object VirtualCamConstants {
 
     val defaultTargetApps = listOf(
         TargetAppScope("com.whatsapp", "WhatsApp", "Messaging", isEnabled = true),
-        TargetAppScope("com.imo.android.imoim", "imo", "Video Call", isEnabled = true),
-        TargetAppScope("omegle.tv", "OmeTV", "Video Chat", isEnabled = true),
+        TargetAppScope("com.imo.android.imoim", "imo", "Call", isEnabled = true),
+        TargetAppScope("omegle.tv", "OmeTV", "Video", isEnabled = true),
         TargetAppScope("com.facebook.orca", "Messenger", "Messaging", isEnabled = true),
         TargetAppScope("com.instagram.android", "Instagram", "Social", isEnabled = true),
         TargetAppScope("org.telegram.messenger", "Telegram", "Messaging", isEnabled = true),
         TargetAppScope("com.snapchat.android", "Snapchat", "Social", isEnabled = false),
-        TargetAppScope("com.discord", "Discord", "Voice & Video", isEnabled = false),
-        TargetAppScope("com.google.android.apps.tachyon", "Google Meet", "Conferencing", isEnabled = false),
-        TargetAppScope("com.android.camera", "AOSP Camera", "System", isEnabled = true),
-        TargetAppScope("com.google.android.GoogleCamera", "Pixel Camera", "System", isEnabled = true)
+        TargetAppScope("com.discord", "Discord", "Voice", isEnabled = false),
+        TargetAppScope("com.google.android.apps.tachyon", "Meet", "Call", isEnabled = false),
+        TargetAppScope("com.android.camera", "Camera", "System", isEnabled = true)
     )
 }

@@ -4,8 +4,8 @@ import com.example.model.VirtualCamConfig
 import com.example.model.VirtualCamConstants
 
 /**
- * Pure Kotlin builders for root-level configuration files, presets, daemon script,
- * and optional Magisk/KernelSU/APatch boot-persistent module files.
+ * Pure Kotlin builders for JRS V CAM root runtime config, presets, daemon script,
+ * and Magisk/KernelSU/APatch boot-persistent module files.
  */
 object RootDaemonScriptBuilder {
 
@@ -15,7 +15,7 @@ object RootDaemonScriptBuilder {
             .joinToString(",") { it.packageName }
 
         return buildString {
-            appendLine("# VirtualCam Direct Root Runtime Config")
+            appendLine("# JRS V CAM Direct Root Config")
             appendLine("VCAM_ENABLED=${if (config.enabled) 1 else 0}")
             appendLine("VCAM_BYPASS=${if (config.forceBypass) 1 else 0}")
             appendLine("VCAM_ARMED=${if (config.isEffectivelyArmed) 1 else 0}")
@@ -68,7 +68,7 @@ object RootDaemonScriptBuilder {
         val logFile = VirtualCamConstants.ROOT_DAEMON_LOG_FILE
 
         return """#!/system/bin/sh
-# VirtualCam Direct Root Daemon (LSPosed-free)
+# JRS V CAM Direct Root Daemon
 WORK_DIR="$workDir"
 CFG="$cfg"
 PRESETS="$presets"
@@ -82,11 +82,40 @@ mkdir -p "${'$'}WORK_DIR"
 chmod 755 "${'$'}WORK_DIR"
 
 log() {
-    echo "[$(date '+%H:%M:%S')] [RootDaemon] ${'$'}1" >> "${'$'}LOG_FILE"
-    # Keep log compact (~300 lines)
+    echo "[$(date '+%H:%M:%S')] [JRS-VCAM] ${'$'}1" >> "${'$'}LOG_FILE"
     if [ -f "${'$'}LOG_FILE" ] && [ "$(wc -l < "${'$'}LOG_FILE" 2>/dev/null || echo 0)" -gt 350 ]; then
         tail -n 200 "${'$'}LOG_FILE" > "${'$'}LOG_FILE.tmp" && mv "${'$'}LOG_FILE.tmp" "${'$'}LOG_FILE"
     fi
+}
+
+find_ffmpeg() {
+    for candidate in \
+        "$(command -v ffmpeg 2>/dev/null)" \
+        "/data/local/tmp/ffmpeg" \
+        "/system/bin/ffmpeg" \
+        "/system/xbin/ffmpeg" \
+        "/data/adb/modules/ffmpeg/system/bin/ffmpeg" \
+        "/data/data/com.termux/files/usr/bin/ffmpeg"; do
+        if [ -n "${'$'}candidate" ] && [ -x "${'$'}candidate" ]; then
+            echo "${'$'}candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+is_loopback_node() {
+    node="${'$'}1"
+    base="$(basename "${'$'}node")"
+    name_file="/sys/class/video4linux/${'$'}base/name"
+    if [ -f "${'$'}name_file" ]; then
+        n="$(cat "${'$'}name_file" 2>/dev/null | tr 'A-Z' 'a-z')"
+        case "${'$'}n" in
+            *loopback*|*dummy*|*virtual*|*vcam*|*jrs*) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    return 1
 }
 
 stop_child() {
@@ -95,7 +124,7 @@ stop_child() {
         cpid="$(cat "${'$'}pf" 2>/dev/null)"
         if [ -n "${'$'}cpid" ] && kill -0 "${'$'}cpid" 2>/dev/null; then
             kill "${'$'}cpid" 2>/dev/null
-            sleep 0.2
+            sleep 0.15
             kill -9 "${'$'}cpid" 2>/dev/null
         fi
         rm -f "${'$'}pf"
@@ -106,21 +135,35 @@ cleanup() {
     stop_child "${'$'}FFMPEG_PID_FILE"
     stop_child "${'$'}AUDIO_PID_FILE"
     rm -f "${'$'}PID_FILE"
-    log "Daemon stopped cleanly"
+    log "Daemon stopped"
     exit 0
 }
 
 trap cleanup INT TERM HUP EXIT
 echo $$ > "${'$'}PID_FILE"
-log "Started root daemon pid=$$ (uid=$(id -u))"
+log "Started JRS V CAM daemon pid=$$ (uid=$(id -u))"
 
 LAST_SIG=""
 LAST_TOP_PKG=""
-FFMPEG_BIN="$(command -v ffmpeg 2>/dev/null)"
-[ -z "${'$'}FFMPEG_BIN" ] && [ -x /data/data/com.termux/files/usr/bin/ffmpeg ] && FFMPEG_BIN="/data/data/com.termux/files/usr/bin/ffmpeg"
+FFMPEG_BIN="$(find_ffmpeg)"
+[ -n "${'$'}FFMPEG_BIN" ] && log "Using ffmpeg: ${'$'}FFMPEG_BIN" || log "ffmpeg not found yet"
 
 resolve_top_pkg() {
     dumpsys activity activities 2>/dev/null | grep -m1 -E 'topResumedActivity=|mResumedActivity:' | sed -n 's/.* \([a-zA-Z0-9._]*\)\/.*/\1/p'
+}
+
+pkg_is_targeted() {
+    pkg="${'$'}1"
+    if [ "${'$'}VCAM_ALLOW_ALL" = "1" ]; then
+        return 0
+    fi
+    if [ -z "${'$'}pkg" ] || [ -z "${'$'}VCAM_TARGET_PKGS" ]; then
+        return 1
+    fi
+    case ",${'$'}VCAM_TARGET_PKGS," in
+        *",${'$'}pkg,"*) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 build_vf_filter() {
@@ -160,7 +203,7 @@ apply_preset_for_pkg() {
         echo "VCAM_LOOP=${'$'}p_loop" >> "${'$'}ACTIVE_PRESET"
         echo "VCAM_MIRROR=${'$'}p_mir" >> "${'$'}ACTIVE_PRESET"
         echo "VCAM_ROTATION=${'$'}p_rot" >> "${'$'}ACTIVE_PRESET"
-        log "Applied preset for foreground app: ${'$'}pkg (virt=${'$'}p_virt vidAudio=${'$'}p_aud mic=${'$'}p_mic rot=${'$'}p_rot)"
+        log "Preset applied: ${'$'}pkg (vcam=${'$'}p_virt audio=${'$'}p_aud mic=${'$'}p_mic rot=${'$'}p_rot)"
         [ "${'$'}p_virt" = "0" ] && VCAM_BYPASS=1
         VCAM_VIDEO_AUDIO="${'$'}p_aud"
         VCAM_MAIN_MIC="${'$'}p_mic"
@@ -172,12 +215,13 @@ apply_preset_for_pkg() {
 
 while true; do
     if [ -f "${'$'}CFG" ]; then
-        # Load current config atomically
         . "${'$'}CFG"
     else
         sleep 1
         continue
     fi
+
+    [ -z "${'$'}FFMPEG_BIN" ] && FFMPEG_BIN="$(find_ffmpeg)"
 
     TOP_PKG="$(resolve_top_pkg)"
     if [ -n "${'$'}TOP_PKG" ] && [ "${'$'}TOP_PKG" != "${'$'}LAST_TOP_PKG" ]; then
@@ -185,68 +229,97 @@ while true; do
         apply_preset_for_pkg "${'$'}TOP_PKG"
     fi
 
-    SIG="${'$'}VCAM_ENABLED|${'$'}VCAM_BYPASS|${'$'}VCAM_METHOD|${'$'}VCAM_MEDIA_PATH|${'$'}VCAM_MEDIA_KIND|${'$'}VCAM_V4L2_NODE|${'$'}VCAM_ALSA_NODE|${'$'}VCAM_VIDEO_AUDIO|${'$'}VCAM_MAIN_MIC|${'$'}VCAM_LOOP|${'$'}VCAM_MIRROR|${'$'}VCAM_ROTATION|${'$'}VCAM_TARGET_WIDTH|${'$'}VCAM_TARGET_HEIGHT|${'$'}VCAM_TARGET_FPS|${'$'}VCAM_UPDATED_AT"
+    TARGET_ACTIVE=1
+    if [ -n "${'$'}TOP_PKG" ] && [ "${'$'}TOP_PKG" != "${VirtualCamConstants.MODULE_PACKAGE}" ]; then
+        if ! pkg_is_targeted "${'$'}TOP_PKG"; then
+            TARGET_ACTIVE=0
+        fi
+    fi
+
+    SIG="${'$'}VCAM_ENABLED|${'$'}VCAM_BYPASS|${'$'}TARGET_ACTIVE|${'$'}VCAM_METHOD|${'$'}VCAM_MEDIA_PATH|${'$'}VCAM_MEDIA_KIND|${'$'}VCAM_V4L2_NODE|${'$'}VCAM_ALSA_NODE|${'$'}VCAM_VIDEO_AUDIO|${'$'}VCAM_MAIN_MIC|${'$'}VCAM_LOOP|${'$'}VCAM_MIRROR|${'$'}VCAM_ROTATION|${'$'}VCAM_TARGET_WIDTH|${'$'}VCAM_TARGET_HEIGHT|${'$'}VCAM_TARGET_FPS|${'$'}VCAM_UPDATED_AT"
 
     if [ "${'$'}SIG" != "${'$'}LAST_SIG" ]; then
         LAST_SIG="${'$'}SIG"
         stop_child "${'$'}FFMPEG_PID_FILE"
         stop_child "${'$'}AUDIO_PID_FILE"
 
-        if [ "${'$'}VCAM_ENABLED" = "1" ] && [ "${'$'}VCAM_BYPASS" != "1" ] && [ -n "${'$'}VCAM_MEDIA_PATH" ] && [ -f "${'$'}VCAM_MEDIA_PATH" ]; then
+        if [ "${'$'}VCAM_ENABLED" = "1" ] && [ "${'$'}VCAM_BYPASS" != "1" ] && [ "${'$'}TARGET_ACTIVE" = "1" ] && [ -n "${'$'}VCAM_MEDIA_PATH" ] && [ -f "${'$'}VCAM_MEDIA_PATH" ]; then
             chmod 644 "${'$'}VCAM_MEDIA_PATH" 2>/dev/null
             chcon u:object_r:shell_data_file:s0 "${'$'}VCAM_MEDIA_PATH" 2>/dev/null
 
             if [ "${'$'}VCAM_METHOD" = "v4l2_loopback" ] || [ "${'$'}VCAM_METHOD" = "alsa_audio" ]; then
                 if [ -e "${'$'}VCAM_V4L2_NODE" ]; then
-                    chmod 666 "${'$'}VCAM_V4L2_NODE" 2>/dev/null
-                    if [ -n "${'$'}FFMPEG_BIN" ]; then
-                        VF="$(build_vf_filter "${'$'}VCAM_ROTATION" "${'$'}VCAM_MIRROR" "${'$'}VCAM_TARGET_WIDTH" "${'$'}VCAM_TARGET_HEIGHT")"
-                        if [ "${'$'}VCAM_MEDIA_KIND" = "image" ]; then
-                            "${'$'}FFMPEG_BIN" -loglevel error -loop 1 -re -i "${'$'}VCAM_MEDIA_PATH" -r "${'$'}VCAM_TARGET_FPS" -vf "${'$'}VF" -pix_fmt yuv420p -f v4l2 "${'$'}VCAM_V4L2_NODE" >> "${'$'}LOG_FILE" 2>&1 &
-                        else
-                            if [ "${'$'}VCAM_LOOP" = "1" ]; then
-                                "${'$'}FFMPEG_BIN" -loglevel error -re -stream_loop -1 -i "${'$'}VCAM_MEDIA_PATH" -r "${'$'}VCAM_TARGET_FPS" -vf "${'$'}VF" -pix_fmt yuv420p -f v4l2 "${'$'}VCAM_V4L2_NODE" >> "${'$'}LOG_FILE" 2>&1 &
+                    if is_loopback_node "${'$'}VCAM_V4L2_NODE"; then
+                        chmod 666 "${'$'}VCAM_V4L2_NODE" 2>/dev/null
+                        chcon u:object_r:video_device:s0 "${'$'}VCAM_V4L2_NODE" 2>/dev/null
+                        if [ -n "${'$'}FFMPEG_BIN" ]; then
+                            VF="$(build_vf_filter "${'$'}VCAM_ROTATION" "${'$'}VCAM_MIRROR" "${'$'}VCAM_TARGET_WIDTH" "${'$'}VCAM_TARGET_HEIGHT")"
+                            if [ "${'$'}VCAM_MEDIA_KIND" = "image" ]; then
+                                "${'$'}FFMPEG_BIN" -loglevel error -loop 1 -re -i "${'$'}VCAM_MEDIA_PATH" -r "${'$'}VCAM_TARGET_FPS" -vf "${'$'}VF" -pix_fmt yuv420p -f v4l2 "${'$'}VCAM_V4L2_NODE" >> "${'$'}LOG_FILE" 2>&1 &
                             else
-                                "${'$'}FFMPEG_BIN" -loglevel error -re -i "${'$'}VCAM_MEDIA_PATH" -r "${'$'}VCAM_TARGET_FPS" -vf "${'$'}VF" -pix_fmt yuv420p -f v4l2 "${'$'}VCAM_V4L2_NODE" >> "${'$'}LOG_FILE" 2>&1 &
+                                if [ "${'$'}VCAM_LOOP" = "1" ]; then
+                                    "${'$'}FFMPEG_BIN" -loglevel error -re -stream_loop -1 -i "${'$'}VCAM_MEDIA_PATH" -r "${'$'}VCAM_TARGET_FPS" -vf "${'$'}VF" -pix_fmt yuv420p -f v4l2 "${'$'}VCAM_V4L2_NODE" >> "${'$'}LOG_FILE" 2>&1 &
+                                else
+                                    "${'$'}FFMPEG_BIN" -loglevel error -re -i "${'$'}VCAM_MEDIA_PATH" -r "${'$'}VCAM_TARGET_FPS" -vf "${'$'}VF" -pix_fmt yuv420p -f v4l2 "${'$'}VCAM_V4L2_NODE" >> "${'$'}LOG_FILE" 2>&1 &
+                                fi
                             fi
+                            echo $! > "${'$'}FFMPEG_PID_FILE"
+                            log "Live stream -> ${'$'}VCAM_V4L2_NODE (${'$'}VCAM_TARGET_WIDTH x ${'$'}VCAM_TARGET_HEIGHT @ ${'$'}VCAM_TARGET_FPS fps, pid=$!)"
+                        else
+                            log "ERROR: ffmpeg binary missing — install ffmpeg to stream into ${'$'}VCAM_V4L2_NODE"
                         fi
-                        echo $! > "${'$'}FFMPEG_PID_FILE"
-                        log "Streaming video to ${'$'}VCAM_V4L2_NODE via ffmpeg (pid=$!)"
                     else
-                        log "V4L2 node ${'$'}VCAM_V4L2_NODE found, but ffmpeg binary is not installed"
+                        log "SAFEGUARD: Refused writing to non-loopback node ${'$'}VCAM_V4L2_NODE"
                     fi
                 else
-                    log "Staged media ready (no v4l2loopback node at ${'$'}VCAM_V4L2_NODE)"
+                    log "No v4l2loopback node at ${'$'}VCAM_V4L2_NODE (media staged only)"
                 fi
             else
-                log "HAL Staging active: ${'$'}VCAM_MEDIA_PATH (${'$'}VCAM_TARGET_WIDTH x ${'$'}VCAM_TARGET_HEIGHT @ ${'$'}VCAM_TARGET_FPS fps)"
+                log "Stage mode ready: ${'$'}VCAM_MEDIA_PATH (${'$'}VCAM_TARGET_WIDTH x ${'$'}VCAM_TARGET_HEIGHT @ ${'$'}VCAM_TARGET_FPS fps)"
             fi
 
             if [ "${'$'}VCAM_METHOD" = "alsa_audio" ] && [ "${'$'}VCAM_VIDEO_AUDIO" = "1" ] && [ "${'$'}VCAM_MEDIA_HAS_AUDIO" = "1" ]; then
                 if [ -n "${'$'}FFMPEG_BIN" ] && [ -e "${'$'}VCAM_ALSA_NODE" ]; then
                     "${'$'}FFMPEG_BIN" -loglevel error -re -stream_loop -1 -i "${'$'}VCAM_MEDIA_PATH" -vn -ac 1 -ar 48000 -f s16le "${'$'}VCAM_ALSA_NODE" >> "${'$'}LOG_FILE" 2>&1 &
                     echo $! > "${'$'}AUDIO_PID_FILE"
-                    log "Streaming audio PCM to ${'$'}VCAM_ALSA_NODE (pid=$!)"
+                    log "Audio stream -> ${'$'}VCAM_ALSA_NODE (pid=$!)"
                 else
-                    log "ALSA audio loop waiting for snd-aloop node (${'$'}VCAM_ALSA_NODE) or ffmpeg"
+                    log "Audio waiting for snd-aloop node (${'$'}VCAM_ALSA_NODE) or ffmpeg"
                 fi
             fi
         else
-            log "Bypass or standby active (enabled=${'$'}VCAM_ENABLED bypass=${'$'}VCAM_BYPASS)"
+            log "Standby (enabled=${'$'}VCAM_ENABLED bypass=${'$'}VCAM_BYPASS target=${'$'}TARGET_ACTIVE)"
         fi
     fi
 
-    sleep 1
+    sleep 0.7
 done
 """
     }
 
     fun buildMagiskModuleProp(): String = """id=${VirtualCamConstants.MAGISK_MODULE_ID}
-name=VirtualCam Direct Root Controller
-version=v1.0
-versionCode=1
-author=VirtualCam
-description=Boot-persistent direct root VirtualCam daemon and media staging bridge (no LSPosed/Xposed required).
+name=JRS V CAM Root Engine
+version=v2.0
+versionCode=2
+author=JRS V CAM
+description=Boot-persistent direct root virtual camera daemon with V4L2 loopback and SELinux rules.
+"""
+
+    fun buildMagiskSepolicyRule(): String = """# Allow cameraserver and apps to access V4L2 loopback video nodes and staged media
+allow cameraserver video_device chr_file { read write open ioctl getattr }
+allow cameraserver shell_data_file file { read open getattr }
+allow untrusted_app video_device chr_file { read write open ioctl getattr }
+allow untrusted_app_all video_device chr_file { read write open ioctl getattr }
+"""
+
+    fun buildMagiskPostFsDataSh(): String = """#!/system/bin/sh
+MODDIR=${'$'}{0%/*}
+for ko in "${'$'}MODDIR/v4l2loopback.ko" "/data/local/tmp/v4l2loopback.ko"; do
+    if [ -f "${'$'}ko" ]; then
+        insmod "${'$'}ko" video_nr=10 card_label="JRS V CAM" exclusive_caps=1 2>/dev/null || true
+        break
+    fi
+done
 """
 
     fun buildMagiskServiceSh(): String = """#!/system/bin/sh
@@ -254,6 +327,7 @@ MODDIR=${'$'}{0%/*}
 while [ "$(getprop sys.boot_completed)" != "1" ]; do
     sleep 2
 done
+modprobe v4l2loopback video_nr=10 card_label="JRS V CAM" exclusive_caps=1 2>/dev/null || true
 if [ -x "${VirtualCamConstants.ROOT_DAEMON_SCRIPT}" ]; then
     nohup sh "${VirtualCamConstants.ROOT_DAEMON_SCRIPT}" >/dev/null 2>&1 &
 fi

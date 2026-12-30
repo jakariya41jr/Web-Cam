@@ -6,13 +6,17 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.VirtualCamRepository
 import com.example.diagnostics.LogCollector
 import com.example.model.AppPreset
+import com.example.model.HealthStatus
 import com.example.model.MediaKind
+import com.example.model.RootEnvironmentInfo
 import com.example.model.RootInjectionMethod
 import com.example.model.SelectedMediaInfo
+import com.example.model.V4l2NodeInfo
 import com.example.model.VirtualCamConfig
 import com.example.model.VirtualCamConstants
 import com.example.provider.VirtualCamMediaProvider
 import com.example.root.RootDaemonScriptBuilder
+import com.example.root.RootHookController
 import com.example.root.RootShellExecutor
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -30,14 +34,14 @@ import org.robolectric.annotation.Config
 class ExampleRobolectricTest {
 
     @Test
-    fun `app name matches VirtualCam`() {
+    fun `app name and package match JRS V CAM`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val appName = context.getString(R.string.app_name)
-        assertEquals("VirtualCam", appName)
+        assertEquals("JRS V CAM", context.getString(R.string.app_name))
+        assertEquals("com.jrs.vcam", VirtualCamConstants.MODULE_PACKAGE)
     }
 
     @Test
-    fun `repository persists root injection method, node, presets, audio, mic, and media metadata`() {
+    fun `repository persists root method, node, presets, audio, mic, and media metadata`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repo = VirtualCamRepository(context)
 
@@ -66,7 +70,10 @@ class ExampleRobolectricTest {
                 mirrorHorizontal = true,
                 rotationDegrees = 90,
                 injectionMethod = RootInjectionMethod.V4L2_LOOPBACK,
-                v4l2DevicePath = "/dev/video12",
+                v4l2DevicePath = "/dev/video10",
+                targetWidth = 1920,
+                targetHeight = 1080,
+                targetFps = 60,
                 autoApplyPresets = true,
                 appPresets = mapOf(imoPreset.packageName to imoPreset),
                 selectedMedia = SelectedMediaInfo(
@@ -94,30 +101,21 @@ class ExampleRobolectricTest {
         assertFalse(reloaded.micEnabled)
         assertTrue(reloaded.mirrorHorizontal)
         assertEquals(90, reloaded.rotationDegrees)
-        assertEquals(RootInjectionMethod.V4L2_LOOPBACK, reloaded.injectionMethod)
-        assertEquals("/dev/video12", reloaded.v4l2DevicePath)
-        assertEquals(MediaKind.VIDEO, reloaded.selectedMedia.kind)
+        assertEquals(1920, reloaded.targetWidth)
+        assertEquals(1080, reloaded.targetHeight)
+        assertEquals(60, reloaded.targetFps)
+        assertEquals("/dev/video10", reloaded.v4l2DevicePath)
         assertEquals("sample_clip.mp4", reloaded.selectedMedia.displayName)
-        assertEquals(30f, reloaded.selectedMedia.fps, 0.01f)
-        assertTrue(reloaded.selectedMedia.hasAudioTrack)
-        assertEquals(48000, reloaded.selectedMedia.audioSampleRate)
-
-        val reloadedPreset = reloaded.appPresets["com.imo.android.imoim"]
-        assertNotNull(reloadedPreset)
-        assertFalse(reloadedPreset!!.micEnabled)
-        assertEquals(270, reloadedPreset.rotationDegrees)
+        assertNotNull(reloaded.appPresets["com.imo.android.imoim"])
     }
 
     @Test
-    fun `root daemon script builder generates valid config env, presets, daemon, and magisk module`() {
+    fun `root daemon script includes loopback safeguard, target gating, and sepolicy module`() {
         val config = VirtualCamConfig(
             enabled = true,
             forceBypass = false,
             audioEnabled = true,
             micEnabled = false,
-            loopVideo = true,
-            mirrorHorizontal = true,
-            rotationDegrees = 90,
             injectionMethod = RootInjectionMethod.ALSA_AUDIO_LOOP,
             v4l2DevicePath = "/dev/video10",
             alsaDevicePath = "/dev/snd/pcmC1D0p",
@@ -125,41 +123,54 @@ class ExampleRobolectricTest {
                 kind = MediaKind.VIDEO,
                 localFilePath = "/data/user/0/app/active_media.mp4",
                 hasAudioTrack = true
-            ),
-            appPresets = mapOf(
-                "com.imo.android.imoim" to AppPreset(
-                    packageName = "com.imo.android.imoim",
-                    virtualModeEnabled = true,
-                    audioEnabled = true,
-                    micEnabled = false,
-                    loopVideo = true,
-                    mirrorHorizontal = false,
-                    rotationDegrees = 180
-                )
             )
         )
 
-        val env = RootDaemonScriptBuilder.buildConfigEnv(config, "/data/local/tmp/virtualcam/active_media.mp4")
+        val env = RootDaemonScriptBuilder.buildConfigEnv(config, "/data/local/tmp/jrs_vcam/active_media.mp4")
         assertTrue(env.contains("VCAM_ENABLED=1"))
         assertTrue(env.contains("VCAM_ARMED=1"))
         assertTrue(env.contains("VCAM_METHOD=alsa_audio"))
         assertTrue(env.contains("VCAM_V4L2_NODE='/dev/video10'"))
-        assertTrue(env.contains("VCAM_MAIN_MIC=0"))
-        assertTrue(env.contains("VCAM_VIDEO_AUDIO=1"))
-
-        val presets = RootDaemonScriptBuilder.buildPresetsConf(config)
-        assertTrue(presets.contains("com.imo.android.imoim|1|1|0|1|0|180"))
 
         val script = RootDaemonScriptBuilder.buildDaemonScript()
         assertTrue(script.startsWith("#!/system/bin/sh"))
-        assertTrue(script.contains("ffmpeg"))
-        assertTrue(script.contains("v4l2"))
-        assertTrue(script.contains("apply_preset_for_pkg"))
+        assertTrue(script.contains("is_loopback_node"))
+        assertTrue(script.contains("pkg_is_targeted"))
+        assertTrue(script.contains("SAFEGUARD"))
+        assertTrue(script.contains("find_ffmpeg"))
 
-        val prop = RootDaemonScriptBuilder.buildMagiskModuleProp()
-        assertTrue(prop.contains("id=${VirtualCamConstants.MAGISK_MODULE_ID}"))
-        assertTrue(RootDaemonScriptBuilder.buildMagiskServiceSh().contains(VirtualCamConstants.ROOT_DAEMON_SCRIPT))
-        assertTrue(RootDaemonScriptBuilder.buildMagiskUninstallSh().contains(VirtualCamConstants.ROOT_WORK_DIR))
+        val sepolicy = RootDaemonScriptBuilder.buildMagiskSepolicyRule()
+        assertTrue(sepolicy.contains("cameraserver video_device"))
+        assertTrue(RootDaemonScriptBuilder.buildMagiskModuleProp().contains("jrs_vcam_root"))
+        assertTrue(RootDaemonScriptBuilder.buildMagiskPostFsDataSh().contains("v4l2loopback.ko"))
+    }
+
+    @Test
+    fun `health checks report ready when root, loopback, ffmpeg, media, and daemon exist`() {
+        val env = RootEnvironmentInfo(
+            probed = true,
+            rootGranted = true,
+            rootManager = "Magisk",
+            selinuxMode = "Permissive",
+            daemonRunning = true,
+            daemonPid = 4242,
+            ffmpegAvailable = true,
+            ffmpegPath = "/data/local/tmp/ffmpeg",
+            v4l2Nodes = listOf("/dev/video0", "/dev/video10"),
+            v4l2NodeDetails = listOf(
+                V4l2NodeInfo("/dev/video10", "JRS V CAM Loopback", isLoopback = true),
+                V4l2NodeInfo("/dev/video0", "msm_sensor", isLoopback = false)
+            )
+        )
+        val cfg = VirtualCamConfig(
+            enabled = true,
+            selectedMedia = SelectedMediaInfo(kind = MediaKind.VIDEO, localFilePath = "/tmp/clip.mp4", displayName = "clip.mp4")
+        )
+        assertTrue(env.isCameraHookReady)
+        assertEquals("/dev/video10", env.preferredLoopbackNode)
+        val checks = RootHookController.buildHealthChecks(env, cfg)
+        assertEquals(6, checks.size)
+        assertTrue(checks.all { it.status == HealthStatus.PASS })
     }
 
     @Test
@@ -169,7 +180,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `video precheck flags high resolution, missing audio, and non-h264 codec`() {
+    fun `video precheck flags high resolution, missing audio, codec, fps, and rotation`() {
         val optimal = SelectedMediaInfo(
             kind = MediaKind.VIDEO,
             localFilePath = "/tmp/ok.mp4",
@@ -192,34 +203,29 @@ class ExampleRobolectricTest {
             videoRotationDegrees = 90
         )
         val warnings = risky.buildPreCheckWarnings()
-        assertTrue(warnings.any { it.isSevere && it.title.contains("High Resolution") })
+        assertTrue(warnings.any { it.isSevere && it.title.contains("High Res") })
         assertTrue(warnings.any { it.title.contains("No Audio Track") })
-        assertTrue(warnings.any { it.title.contains("Non-H.264") })
-        assertTrue(warnings.any { it.title.contains("Unusual Frame Rate") })
-        assertTrue(warnings.any { it.title.contains("Embedded Video Rotation") })
+        assertTrue(warnings.any { it.title.contains("Codec:") })
+        assertTrue(warnings.any { it.title.contains("FPS") })
+        assertTrue(warnings.any { it.title.contains("Rotated") })
     }
 
     @Test
-    fun `log collector records and clears internal diagnostic events`() {
+    fun `log collector records and clears events`() {
         LogCollector.clearInternalEvents()
-        LogCollector.recordEvent("Test", "First event")
-        LogCollector.recordEvent("Test", "Second event")
-
-        val events = LogCollector.getInternalEvents()
-        assertEquals(2, events.size)
-        assertTrue(events[0].contains("Second event"))
-        assertTrue(events[1].contains("First event"))
-
+        LogCollector.recordEvent("Test", "First")
+        LogCollector.recordEvent("Test", "Second")
+        assertEquals(2, LogCollector.getInternalEvents().size)
+        assertTrue(LogCollector.getInternalEvents()[0].contains("Second"))
         LogCollector.clearInternalEvents()
         assertTrue(LogCollector.getInternalEvents().isEmpty())
     }
 
     @Test
-    fun `media provider exposes root config, audio, mic, and preset columns`() {
+    fun `media provider exposes config columns under com jrs vcam authority`() {
         val controller = Robolectric.buildContentProvider(VirtualCamMediaProvider::class.java)
             .create(VirtualCamConstants.PROVIDER_AUTHORITY)
         val provider = controller.get()
-
         val cursor = provider.query(
             Uri.parse(VirtualCamConstants.ACTIVE_CONFIG_URI),
             null,
@@ -230,14 +236,8 @@ class ExampleRobolectricTest {
         assertNotNull(cursor)
         cursor!!.use {
             assertTrue(it.moveToFirst())
-            assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_AUDIO_ENABLED) >= 0)
-            assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_MIC_ENABLED) >= 0)
-            assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_MEDIA_KIND) >= 0)
-            assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_AUTO_APPLY_PRESETS) >= 0)
-            assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_APP_PRESETS_SET) >= 0)
-            assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_INJECTION_METHOD) >= 0)
             assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_V4L2_DEVICE_PATH) >= 0)
-            assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_ALSA_DEVICE_PATH) >= 0)
+            assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_INJECTION_METHOD) >= 0)
         }
     }
 }

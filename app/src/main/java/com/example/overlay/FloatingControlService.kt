@@ -23,6 +23,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -42,14 +43,12 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * Floating SYSTEM_ALERT_WINDOW quick-switch controller allowing instant real-time switching
- * between Virtual Camera and Real/Bypass Camera, plus Video Audio and Main Mic toggles,
- * directly over active video calls without restarting target apps.
+ * Floating quick-switch pill styled for JRS V CAM.
  */
 class FloatingControlService : Service() {
 
     companion object {
-        private const val CHANNEL_ID = "virtualcam_overlay_channel"
+        private const val CHANNEL_ID = "jrs_vcam_overlay_channel"
         private const val NOTIFICATION_ID = 4102
         const val ACTION_STOP = "${VirtualCamConstants.MODULE_PACKAGE}.ACTION_STOP_OVERLAY"
 
@@ -169,7 +168,7 @@ class FloatingControlService : Service() {
             .setContentText(getString(R.string.overlay_notification_text))
             .setOngoing(true)
             .setContentIntent(openAppIntent)
-            .addAction(0, "Close Overlay", stopIntent)
+            .addAction(0, "Close", stopIntent)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -207,24 +206,31 @@ class FloatingControlService : Service() {
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(10), dp(7), dp(10), dp(7))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EA121826"))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.parseColor("#5538BDF8"))
+                setColor(Color.parseColor("#EB0D0B1A"))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), Color.parseColor("#99A855F7"))
             }
-            elevation = dp(8).toFloat()
+            elevation = dp(10).toFloat()
         }
 
-        // Top compact draggable pill row
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
+        val logoView = ImageView(this).apply {
+            setImageResource(R.drawable.jrs_vcam_logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                marginEnd = dp(6)
+            }
+        }
+
         statusDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
-                marginEnd = dp(8)
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                marginEnd = dp(6)
             }
         }
 
@@ -232,14 +238,14 @@ class FloatingControlService : Service() {
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 0, dp(8), 0)
+            setPadding(0, 0, dp(6), 0)
         }
 
         expandToggle = TextView(this).apply {
             text = "▾"
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.parseColor("#22D3EE"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(dp(6), dp(2), dp(4), dp(2))
+            setPadding(dp(6), dp(2), dp(2), dp(2))
             setOnClickListener {
                 expanded = !expanded
                 expandedPanel.visibility = if (expanded) View.VISIBLE else View.GONE
@@ -247,11 +253,11 @@ class FloatingControlService : Service() {
             }
         }
 
+        headerRow.addView(logoView)
         headerRow.addView(statusDot)
         headerRow.addView(pillLabel)
         headerRow.addView(expandToggle)
 
-        // Drag & quick-tap handler on pill header
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
@@ -280,16 +286,13 @@ class FloatingControlService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) {
-                        toggleBypassLive()
-                    }
+                    if (!moved) toggleBypassLive()
                     true
                 }
                 else -> false
             }
         }
 
-        // Expandable 3-switch quick-control panel
         expandedPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -307,11 +310,12 @@ class FloatingControlService : Service() {
         }
 
         val btnClose = TextView(this).apply {
-            text = "Close Overlay"
-            setTextColor(Color.parseColor("#F87171"))
+            text = "Close"
+            setTextColor(Color.parseColor("#F43F5E"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(6), dp(8), dp(2))
+            setPadding(dp(8), dp(5), dp(8), dp(2))
             setOnClickListener {
                 markOverlayState(false)
                 stopSelf()
@@ -342,7 +346,7 @@ class FloatingControlService : Service() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(6)
+                bottomMargin = dp(5)
             }
         }
     }
@@ -356,10 +360,7 @@ class FloatingControlService : Service() {
         }
         repository.saveConfig(updated)
         serviceScope.launch { RootHookController.syncConfigLive(updated) }
-        LogCollector.recordEvent(
-            "Overlay",
-            if (updated.isEffectivelyArmed) "Switched to VIRTUAL feed (root synced)" else "Switched to ORIGINAL / BYPASS (root synced)"
-        )
+        LogCollector.recordEvent("Overlay", if (updated.isEffectivelyArmed) "LIVE" else "REAL")
         refreshOverlayUi(updated)
     }
 
@@ -368,7 +369,6 @@ class FloatingControlService : Service() {
         val updated = current.copy(audioEnabled = !current.audioEnabled)
         repository.saveConfig(updated)
         serviceScope.launch { RootHookController.syncConfigLive(updated) }
-        LogCollector.recordEvent("Overlay", "Video Sound -> ${if (updated.audioEnabled) "ON" else "OFF"}")
         refreshOverlayUi(updated)
     }
 
@@ -377,7 +377,6 @@ class FloatingControlService : Service() {
         val updated = current.copy(micEnabled = !current.micEnabled)
         repository.saveConfig(updated)
         serviceScope.launch { RootHookController.syncConfigLive(updated) }
-        LogCollector.recordEvent("Overlay", "Main Mic -> ${if (updated.micEnabled) "ON" else "MUTED"}")
         refreshOverlayUi(updated)
     }
 
@@ -398,41 +397,39 @@ class FloatingControlService : Service() {
         val dotColor = when {
             armed -> Color.parseColor("#10B981")
             bypassed -> Color.parseColor("#F59E0B")
-            else -> Color.parseColor("#38BDF8")
+            else -> Color.parseColor("#22D3EE")
         }
         statusDot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(dotColor)
         }
 
-        val audioFlag = if (config.audioEnabled) "VA" else "va"
-        val micFlag = if (config.micEnabled) "MIC" else "mute"
         pillLabel.text = when {
-            armed -> "VIRTUAL • $audioFlag/$micFlag"
-            config.enabled && !config.selectedMedia.hasMedia -> "NO MEDIA"
-            else -> "BYPASS • $micFlag"
+            armed -> "LIVE"
+            config.enabled && !config.selectedMedia.hasMedia -> "NO FILE"
+            else -> "REAL"
         }
 
         styleChip(
             btnCameraMode,
-            label = if (armed) "Cam: VIRTUAL (Tap to Bypass)" else "Cam: ORIGINAL / BYPASS",
+            label = if (armed) "Cam: LIVE" else "Cam: REAL",
             active = armed,
             activeHex = "#064E3B",
             inactiveHex = "#78350F"
         )
         styleChip(
             btnVideoAudio,
-            label = if (config.audioEnabled) "Video Audio: ON" else "Video Audio: OFF",
+            label = if (config.audioEnabled) "Sound: ON" else "Sound: OFF",
             active = config.audioEnabled,
-            activeHex = "#0C4A6E",
-            inactiveHex = "#1E293B"
+            activeHex = "#083344",
+            inactiveHex = "#1E1B33"
         )
         styleChip(
             btnMainMic,
-            label = if (config.micEnabled) "Main Mic: ON" else "Main Mic: MUTED",
+            label = if (config.micEnabled) "Mic: ON" else "Mic: MUTE",
             active = config.micEnabled,
-            activeHex = "#064E3B",
-            inactiveHex = "#7F1D1D"
+            activeHex = "#3B0764",
+            inactiveHex = "#881337"
         )
     }
 
@@ -449,7 +446,7 @@ class FloatingControlService : Service() {
             cornerRadius = dp(10).toFloat()
             setStroke(
                 dp(1),
-                Color.parseColor(if (active) "#55FFFFFF" else "#3394A3B8")
+                Color.parseColor(if (active) "#6622D3EE" else "#3394A3B8")
             )
         }
     }

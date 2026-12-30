@@ -8,6 +8,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.VirtualCamRepository
 import com.example.diagnostics.LogCollector
 import com.example.model.AppPreset
+import com.example.model.HealthFixAction
+import com.example.model.HookHealthCheck
+import com.example.model.InstalledAppInfo
 import com.example.model.MediaKind
 import com.example.model.RootEnvironmentInfo
 import com.example.model.RootInjectionMethod
@@ -24,6 +27,9 @@ import kotlinx.coroutines.launch
 data class VirtualCamUiState(
     val config: VirtualCamConfig = VirtualCamConfig(),
     val rootEnv: RootEnvironmentInfo = RootEnvironmentInfo(),
+    val healthChecks: List<HookHealthCheck> = emptyList(),
+    val installedApps: List<InstalledAppInfo> = emptyList(),
+    val isLoadingApps: Boolean = false,
     val isProbingRoot: Boolean = false,
     val isRootActionBusy: Boolean = false,
     val canDrawOverlays: Boolean = false,
@@ -51,11 +57,12 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         val cfg = _uiState.value.config
-        LogCollector.recordEvent(
-            "App",
-            "Started direct-root mode: method=${cfg.injectionMethod.wireValue}, armed=${cfg.isEffectivelyArmed}"
-        )
+        _uiState.update {
+            it.copy(healthChecks = RootHookController.buildHealthChecks(it.rootEnv, cfg))
+        }
+        LogCollector.recordEvent("App", "JRS V CAM ready (method=${cfg.injectionMethod.wireValue})")
         probeRootEnvironment()
+        loadInstalledApps()
         refreshLogs(useRootOverride = true)
     }
 
@@ -65,7 +72,8 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update {
             it.copy(
                 config = loaded,
-                canDrawOverlays = overlayAllowed
+                canDrawOverlays = overlayAllowed,
+                healthChecks = RootHookController.buildHealthChecks(it.rootEnv, loaded)
             )
         }
     }
@@ -75,22 +83,86 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(isProbingRoot = true) }
             val info = RootHookController.probeEnvironment()
             LogCollector.recordEvent(
-                "RootProbe",
-                "granted=${info.rootGranted}, mgr=${info.rootManager}, selinux=${info.selinuxMode}, " +
-                    "daemon=${info.daemonRunning}(pid=${info.daemonPid}), v4l2=${info.v4l2Nodes.size}, ffmpeg=${info.ffmpegAvailable}"
+                "Root",
+                "granted=${info.rootGranted}, mgr=${info.rootManager}, v4l2Loop=${info.hasV4l2Loopback}, ffmpeg=${info.ffmpegAvailable}"
             )
             _uiState.update { state ->
-                val syncedConfig = if (info.v4l2Nodes.isNotEmpty() && !info.v4l2Nodes.contains(state.config.v4l2DevicePath)) {
-                    repository.saveConfig(state.config.copy(v4l2DevicePath = info.v4l2Nodes.first()))
+                val preferred = info.preferredLoopbackNode
+                val syncedConfig = if (!preferred.isNullOrBlank() && state.config.v4l2DevicePath != preferred) {
+                    repository.saveConfig(state.config.copy(v4l2DevicePath = preferred))
                 } else {
                     state.config
                 }
                 state.copy(
                     config = syncedConfig,
                     rootEnv = info,
+                    healthChecks = RootHookController.buildHealthChecks(info, syncedConfig),
                     isProbingRoot = false
                 )
             }
+        }
+    }
+
+    fun loadInstalledApps() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingApps = true) }
+            val apps = RootHookController.loadInstalledUserApps(appContext)
+            _uiState.update { it.copy(installedApps = apps, isLoadingApps = false) }
+        }
+    }
+
+    fun runHealthFix(action: HealthFixAction) {
+        when (action) {
+            HealthFixAction.PROBE_ROOT -> probeRootEnvironment()
+            HealthFixAction.LOAD_V4L2 -> loadV4l2Loopback()
+            HealthFixAction.APPLY_SELINUX -> applySelinuxRules()
+            HealthFixAction.START_DAEMON -> startOrRestartRootDaemon()
+            HealthFixAction.GRANT_SETUP -> grantRootOverlayAndWhitelist()
+            HealthFixAction.NONE -> Unit
+        }
+    }
+
+    fun loadV4l2Loopback() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRootActionBusy = true) }
+            val res = RootHookController.loadV4l2Loopback()
+            val env = RootHookController.probeEnvironment()
+            _uiState.update { state ->
+                val nextCfg = env.preferredLoopbackNode?.let {
+                    repository.saveConfig(state.config.copy(v4l2DevicePath = it))
+                } ?: state.config
+                state.copy(
+                    config = nextCfg,
+                    rootEnv = env,
+                    healthChecks = RootHookController.buildHealthChecks(env, nextCfg),
+                    isRootActionBusy = false,
+                    feedbackMessage = res.fold(
+                        onSuccess = { it },
+                        onFailure = { "v4l2loopback.ko missing on kernel" }
+                    )
+                )
+            }
+            refreshLogs()
+        }
+    }
+
+    fun applySelinuxRules() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRootActionBusy = true) }
+            val res = RootHookController.applySelinuxRules(_uiState.value.config.v4l2DevicePath)
+            val env = RootHookController.probeEnvironment()
+            _uiState.update { state ->
+                state.copy(
+                    rootEnv = env,
+                    healthChecks = RootHookController.buildHealthChecks(env, state.config),
+                    isRootActionBusy = false,
+                    feedbackMessage = res.fold(
+                        onSuccess = { it },
+                        onFailure = { it.message ?: "SELinux failed" }
+                    )
+                )
+            }
+            refreshLogs()
         }
     }
 
@@ -99,26 +171,18 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(isRootActionBusy = true) }
             val cfg = _uiState.value.config
             val res = RootHookController.startDaemon(cfg)
-            res.fold(
-                onSuccess = { pid ->
-                    val env = RootHookController.probeEnvironment()
-                    _uiState.update {
-                        it.copy(
-                            rootEnv = env,
-                            isRootActionBusy = false,
-                            feedbackMessage = "Root daemon running (PID ${pid ?: env.daemonPid ?: "active"})"
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            isRootActionBusy = false,
-                            feedbackMessage = "Root daemon failed: ${err.message ?: "Check root permission"}"
-                        )
-                    }
-                }
-            )
+            val env = RootHookController.probeEnvironment()
+            _uiState.update { state ->
+                state.copy(
+                    rootEnv = env,
+                    healthChecks = RootHookController.buildHealthChecks(env, state.config),
+                    isRootActionBusy = false,
+                    feedbackMessage = res.fold(
+                        onSuccess = { pid -> "Engine running (PID ${pid ?: env.daemonPid ?: "OK"})" },
+                        onFailure = { err -> err.message ?: "Start failed" }
+                    )
+                )
+            }
             refreshLogs()
         }
     }
@@ -128,13 +192,14 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(isRootActionBusy = true) }
             val res = RootHookController.stopDaemon()
             val env = RootHookController.probeEnvironment()
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                state.copy(
                     rootEnv = env,
+                    healthChecks = RootHookController.buildHealthChecks(env, state.config),
                     isRootActionBusy = false,
                     feedbackMessage = res.fold(
-                        onSuccess = { "Root daemon stopped" },
-                        onFailure = { "Stop failed: ${it.message}" }
+                        onSuccess = { "Engine stopped" },
+                        onFailure = { it.message ?: "Stop failed" }
                     )
                 )
             }
@@ -152,7 +217,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                     canDrawOverlays = Settings.canDrawOverlays(appContext),
                     feedbackMessage = res.fold(
                         onSuccess = { it },
-                        onFailure = { "Root setup failed: ${it.message}" }
+                        onFailure = { it.message ?: "Setup failed" }
                     )
                 )
             }
@@ -171,8 +236,8 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                 it.copy(
                     isRootActionBusy = false,
                     feedbackMessage = res.fold(
-                        onSuccess = { count -> "Force-stopped $count target app(s) via root" },
-                        onFailure = { "Force-stop failed: ${it.message}" }
+                        onSuccess = { count -> "Restarted $count target app(s)" },
+                        onFailure = { it.message ?: "Force-stop failed" }
                     )
                 )
             }
@@ -188,8 +253,8 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                 it.copy(
                     isRootActionBusy = false,
                     feedbackMessage = res.fold(
-                        onSuccess = { "Triggered cameraserver restart via root" },
-                        onFailure = { "Restart failed: ${it.message}" }
+                        onSuccess = { "Camera server restarted" },
+                        onFailure = { it.message ?: "Restart failed" }
                     )
                 )
             }
@@ -202,13 +267,14 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(isRootActionBusy = true) }
             val res = RootHookController.installMagiskModule()
             val env = RootHookController.probeEnvironment()
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                state.copy(
                     rootEnv = env,
+                    healthChecks = RootHookController.buildHealthChecks(env, state.config),
                     isRootActionBusy = false,
                     feedbackMessage = res.fold(
                         onSuccess = { it },
-                        onFailure = { "Module install failed: ${it.message}" }
+                        onFailure = { it.message ?: "Install failed" }
                     )
                 )
             }
@@ -221,13 +287,14 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(isRootActionBusy = true) }
             val res = RootHookController.removeMagiskModule()
             val env = RootHookController.probeEnvironment()
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                state.copy(
                     rootEnv = env,
+                    healthChecks = RootHookController.buildHealthChecks(env, state.config),
                     isRootActionBusy = false,
                     feedbackMessage = res.fold(
-                        onSuccess = { "Removed persistent root module" },
-                        onFailure = { "Module remove failed: ${it.message}" }
+                        onSuccess = { "Boot module removed" },
+                        onFailure = { it.message ?: "Remove failed" }
                     )
                 )
             }
@@ -237,14 +304,20 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setInjectionMethod(method: RootInjectionMethod) {
         updateConfigAndSync(syncRoot = true) { copy(injectionMethod = method) }
-        LogCollector.recordEvent("RootMethod", "Selected injection method -> ${method.wireValue}")
     }
 
     fun setV4l2DevicePath(path: String) {
         val clean = path.trim()
         if (clean.isBlank()) return
         updateConfigAndSync(syncRoot = true) { copy(v4l2DevicePath = clean) }
-        LogCollector.recordEvent("RootNode", "V4L2 node -> $clean")
+    }
+
+    fun setResolution(width: Int, height: Int) {
+        updateConfigAndSync(syncRoot = true) { copy(targetWidth = width, targetHeight = height) }
+    }
+
+    fun setTargetFps(fps: Int) {
+        updateConfigAndSync(syncRoot = true) { copy(targetFps = fps) }
     }
 
     fun importMedia(uri: Uri, hintKind: MediaKind? = null) {
@@ -260,20 +333,16 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                             selectedMedia = mediaInfo
                         )
                     )
-                    LogCollector.recordEvent(
-                        "Media",
-                        "Imported ${mediaInfo.displayName} (${mediaInfo.width}x${mediaInfo.height}, " +
-                            "${mediaInfo.fps.toInt()}fps, audio=${mediaInfo.hasAudioTrack}, codec=${mediaInfo.videoCodec.ifBlank { "unknown" }})"
-                    )
-                    var stageMsg = "Persisted ${mediaInfo.displayName}"
+                    var stageMsg = "Loaded ${mediaInfo.displayName}"
                     if (_uiState.value.rootEnv.rootGranted) {
-                        RootHookController.stageMediaAndSyncConfig(updated).onSuccess { staged ->
-                            stageMsg = "Staged ${mediaInfo.displayName} to $staged"
+                        RootHookController.stageMediaAndSyncConfig(updated).onSuccess {
+                            stageMsg = "Ready: ${mediaInfo.displayName}"
                         }
                     }
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { state ->
+                        state.copy(
                             config = updated,
+                            healthChecks = RootHookController.buildHealthChecks(state.rootEnv, updated),
                             isImporting = false,
                             isPreviewPlaying = true,
                             feedbackMessage = stageMsg
@@ -282,14 +351,12 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                     refreshLogs()
                 },
                 onFailure = { error ->
-                    LogCollector.recordEvent("Media", "Import failed: ${error.message}")
                     _uiState.update {
                         it.copy(
                             isImporting = false,
-                            feedbackMessage = "Import failed: ${error.message ?: "Unable to read URI"}"
+                            feedbackMessage = "Load failed: ${error.message ?: "Invalid file"}"
                         )
                     }
-                    refreshLogs()
                 }
             )
         }
@@ -308,14 +375,13 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             if (_uiState.value.rootEnv.rootGranted) {
                 RootHookController.syncConfigLive(updated)
             }
-            LogCollector.recordEvent("Media", "Cleared persisted virtual media")
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                state.copy(
                     config = updated,
-                    feedbackMessage = "Cleared persisted virtual camera media"
+                    healthChecks = RootHookController.buildHealthChecks(state.rootEnv, updated),
+                    feedbackMessage = "Media cleared"
                 )
             }
-            refreshLogs()
         }
     }
 
@@ -326,33 +392,30 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                 forceBypass = if (enabled) false else forceBypass
             )
         }
-        LogCollector.recordEvent("Control", "Root Virtual Camera ${if (enabled) "ENABLED" else "STANDBY"}")
+        if (enabled && _uiState.value.rootEnv.rootGranted && !_uiState.value.rootEnv.daemonRunning) {
+            startOrRestartRootDaemon()
+        }
     }
 
     fun toggleQuickBypass() {
-        val current = _uiState.value.config
-        val nextBypass = !current.forceBypass
-        updateConfigAndSync(syncRoot = true) { copy(forceBypass = nextBypass) }
-        LogCollector.recordEvent("Control", if (nextBypass) "Bypass ON (Original Camera)" else "Bypass OFF (Virtual Feed)")
-        _uiState.update {
-            it.copy(
-                feedbackMessage = if (nextBypass) {
-                    "Bypass active: root daemon paused virtual output"
-                } else {
-                    "Bypass released: root virtual feed resumed"
-                }
+        val nextBypass = !_uiState.value.config.forceBypass
+        updateConfigAndSync(syncRoot = true) {
+            copy(
+                enabled = if (!nextBypass) true else enabled,
+                forceBypass = nextBypass
             )
+        }
+        _uiState.update {
+            it.copy(feedbackMessage = if (nextBypass) "Real camera active" else "Virtual camera live")
         }
     }
 
     fun setAudioEnabled(enabled: Boolean) {
         updateConfigAndSync(syncRoot = true) { copy(audioEnabled = enabled) }
-        LogCollector.recordEvent("Audio", "Video Audio -> ${if (enabled) "ON" else "OFF"}")
     }
 
     fun setMicEnabled(enabled: Boolean) {
         updateConfigAndSync(syncRoot = true) { copy(micEnabled = enabled) }
-        LogCollector.recordEvent("Audio", "Main Mic -> ${if (enabled) "ON" else "MUTED"}")
     }
 
     fun setLoopVideo(loop: Boolean) {
@@ -364,8 +427,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun cycleRotation() {
-        val current = _uiState.value.config.rotationDegrees
-        val next = (current + 90) % 360
+        val next = (_uiState.value.config.rotationDegrees + 90) % 360
         updateConfigAndSync(syncRoot = true) { copy(rotationDegrees = next) }
     }
 
@@ -379,7 +441,6 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setAutoApplyPresets(autoApply: Boolean) {
         updateConfigAndSync(syncRoot = true) { copy(autoApplyPresets = autoApply) }
-        LogCollector.recordEvent("Presets", "Auto-apply per-app presets -> $autoApply")
     }
 
     fun saveCurrentAsPreset(packageName: String) {
@@ -396,11 +457,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         updateConfigAndSync(syncRoot = true) {
             copy(appPresets = appPresets + (packageName to preset))
         }
-        LogCollector.recordEvent(
-            "Presets",
-            "Saved preset for $packageName (vcam=${preset.virtualModeEnabled}, vidAudio=${preset.audioEnabled}, mic=${preset.micEnabled}, rot=${preset.rotationDegrees}°)"
-        )
-        _uiState.update { it.copy(feedbackMessage = "Saved current settings as preset for $packageName") }
+        _uiState.update { it.copy(feedbackMessage = "Preset saved") }
     }
 
     fun applyPreset(packageName: String) {
@@ -416,46 +473,51 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                 rotationDegrees = preset.rotationDegrees
             )
         }
-        LogCollector.recordEvent("Presets", "Applied preset for $packageName")
-        _uiState.update { it.copy(feedbackMessage = "Applied preset for $packageName") }
+        _uiState.update { it.copy(feedbackMessage = "Preset applied") }
     }
 
     fun deletePreset(packageName: String) {
         updateConfigAndSync(syncRoot = true) {
             copy(appPresets = appPresets - packageName)
         }
-        LogCollector.recordEvent("Presets", "Removed preset for $packageName")
-        _uiState.update { it.copy(feedbackMessage = "Reset preset for $packageName") }
     }
 
     fun toggleTargetApp(packageName: String) {
         updateConfigAndSync(syncRoot = true) {
             copy(
                 targetApps = targetApps.map { scope ->
-                    if (scope.packageName == packageName) {
-                        scope.copy(isEnabled = !scope.isEnabled)
-                    } else {
-                        scope
-                    }
+                    if (scope.packageName == packageName) scope.copy(isEnabled = !scope.isEnabled) else scope
                 }
             )
         }
+    }
+
+    fun addOrToggleInstalledApp(app: InstalledAppInfo) {
+        val existing = _uiState.value.config.targetApps.firstOrNull { it.packageName == app.packageName }
+        if (existing != null) {
+            toggleTargetApp(app.packageName)
+            return
+        }
+        val newScope = TargetAppScope(
+            packageName = app.packageName,
+            displayName = app.label,
+            category = "Installed",
+            isEnabled = true,
+            isBuiltIn = false
+        )
+        updateConfigAndSync(syncRoot = true) { copy(targetApps = listOf(newScope) + targetApps) }
+        _uiState.update { it.copy(feedbackMessage = "Added ${app.label}") }
     }
 
     fun addCustomTargetApp(rawPackage: String) {
         val pkg = rawPackage.trim()
         val validRegex = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
         if (!validRegex.matches(pkg)) {
-            _uiState.update {
-                it.copy(feedbackMessage = "Enter a valid package ID (e.g. com.example.cam)")
-            }
+            _uiState.update { it.copy(feedbackMessage = "Invalid package name") }
             return
         }
-        val current = _uiState.value.config
-        if (current.targetApps.any { it.packageName == pkg }) {
-            _uiState.update {
-                it.copy(feedbackMessage = "$pkg is already in target apps")
-            }
+        if (_uiState.value.config.targetApps.any { it.packageName == pkg }) {
+            _uiState.update { it.copy(feedbackMessage = "Already added") }
             return
         }
         val newScope = TargetAppScope(
@@ -465,9 +527,8 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             isEnabled = true,
             isBuiltIn = false
         )
-        updateConfigAndSync(syncRoot = true) { copy(targetApps = targetApps + newScope) }
-        LogCollector.recordEvent("Targets", "Added custom target $pkg")
-        _uiState.update { it.copy(feedbackMessage = "Added $pkg to root target apps") }
+        updateConfigAndSync(syncRoot = true) { copy(targetApps = listOf(newScope) + targetApps) }
+        _uiState.update { it.copy(feedbackMessage = "Added $pkg") }
     }
 
     fun removeCustomTargetApp(packageName: String) {
@@ -492,7 +553,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { state ->
                 state.copy(
                     isCollectingLogs = false,
-                    logs = result.getOrElse { listOf("Log collection error: ${it.message}") }
+                    logs = result.getOrElse { listOf("Log error: ${it.message}") }
                 )
             }
         }
@@ -502,8 +563,8 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         LogCollector.clearInternalEvents()
         _uiState.update {
             it.copy(
-                logs = listOf("=== VirtualCam App Events ===", "(Cleared)"),
-                feedbackMessage = "Cleared diagnostic log buffer"
+                logs = listOf("=== JRS V CAM Events ===", "(Cleared)"),
+                feedbackMessage = "Logs cleared"
             )
         }
     }
@@ -524,6 +585,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update {
             it.copy(
                 config = next,
+                healthChecks = RootHookController.buildHealthChecks(it.rootEnv, next),
                 canDrawOverlays = Settings.canDrawOverlays(appContext)
             )
         }

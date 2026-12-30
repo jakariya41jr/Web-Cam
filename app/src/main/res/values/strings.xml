@@ -1,16 +1,16 @@
 <resources>
-    <string name="app_name">VirtualCam</string>
-    <string name="root_engine_description">Direct root-level Virtual Camera controller for Android 11–15+ with media staging, V4L2/ALSA loopback pipelines, live overlay quick-switch, and Magisk/KernelSU/APatch integration (no LSPosed required).</string>
-    <string name="nav_studio">Studio</string>
-    <string name="nav_scopes">Targets</string>
-    <string name="nav_notes">Root Lab</string>
-    <string name="action_pick_video">Pick Video</string>
-    <string name="action_pick_photo">Pick Photo</string>
-    <string name="action_pick_document">Browse Files</string>
-    <string name="action_clear_media">Clear Media</string>
-    <string name="action_quick_bypass">Bypass</string>
-    <string name="action_enable_hook">Enable</string>
-    <string name="overlay_notification_channel">VirtualCam Overlay Controls</string>
-    <string name="overlay_notification_title">VirtualCam Root Quick Switch Active</string>
-    <string name="overlay_notification_text">Tap the floating pill to switch between Virtual and Original Camera live via root.</string>
+    <string name="app_name">JRS V CAM</string>
+    <string name="root_engine_description">Direct root virtual camera engine for Android.</string>
+    <string name="nav_studio">Home</string>
+    <string name="nav_scopes">Apps</string>
+    <string name="nav_notes">Root</string>
+    <string name="action_pick_video">Video</string>
+    <string name="action_pick_photo">Photo</string>
+    <string name="action_pick_document">Files</string>
+    <string name="action_clear_media">Clear</string>
+    <string name="action_quick_bypass">Real Cam</string>
+    <string name="action_enable_hook">Go Live</string>
+    <string name="overlay_notification_channel">JRS V CAM Overlay</string>
+    <string name="overlay_notification_title">JRS V CAM Live Control</string>
+    <string name="overlay_notification_text">Tap floating pill to toggle Virtual / Real camera.</string>
 </resources>

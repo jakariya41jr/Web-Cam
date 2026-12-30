@@ -8,7 +8,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.virtualcam.xkpzqm"
+    applicationId = "com.jrs.vcam"
     minSdk = 24
     targetSdk = 36
     versionCode = 1

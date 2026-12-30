@@ -16,6 +16,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -25,24 +29,28 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.outlined.Apps
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -52,10 +60,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -66,6 +80,9 @@ import com.example.ui.VirtualCamViewModel
 import com.example.ui.screens.NotesScreen
 import com.example.ui.screens.ScopesScreen
 import com.example.ui.screens.StudioScreen
+import com.example.ui.theme.EmeraldSignal
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.VirtualCamTheme
 
 private enum class VirtualCamTab(
@@ -74,22 +91,22 @@ private enum class VirtualCamTab(
     val unselectedIcon: ImageVector,
     val testTag: String
 ) {
-    STUDIO(
+    HOME(
         labelRes = R.string.nav_studio,
-        selectedIcon = Icons.Filled.Tune,
-        unselectedIcon = Icons.Outlined.Tune,
+        selectedIcon = Icons.Filled.Home,
+        unselectedIcon = Icons.Outlined.Home,
         testTag = "nav_studio"
     ),
-    SCOPES(
+    APPS(
         labelRes = R.string.nav_scopes,
         selectedIcon = Icons.Filled.Apps,
         unselectedIcon = Icons.Outlined.Apps,
         testTag = "nav_scopes"
     ),
-    NOTES(
+    ROOT(
         labelRes = R.string.nav_notes,
-        selectedIcon = Icons.AutoMirrored.Filled.MenuBook,
-        unselectedIcon = Icons.AutoMirrored.Outlined.MenuBook,
+        selectedIcon = Icons.Filled.Security,
+        unselectedIcon = Icons.Outlined.Security,
         testTag = "nav_notes"
     )
 }
@@ -100,27 +117,15 @@ class MainActivity : ComponentActivity() {
 
     private val pickVideoLauncher = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importMedia(uri, MediaKind.VIDEO)
-        }
-    }
+    ) { uri -> if (uri != null) viewModel.importMedia(uri, MediaKind.VIDEO) }
 
     private val pickPhotoLauncher = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importMedia(uri, MediaKind.IMAGE)
-        }
-    }
+    ) { uri -> if (uri != null) viewModel.importMedia(uri, MediaKind.IMAGE) }
 
     private val openDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importMedia(uri, null)
-        }
-    }
+    ) { uri -> if (uri != null) viewModel.importMedia(uri, null) }
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -129,17 +134,14 @@ class MainActivity : ComponentActivity() {
         if (Settings.canDrawOverlays(this)) {
             startFloatingOverlayWithNotificationCheck()
         } else {
-            viewModel.showFeedback("Display over other apps permission not granted")
+            viewModel.showFeedback("Overlay permission denied")
         }
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
-        // Start floating overlay regardless; foreground notification shows if granted
-        if (Settings.canDrawOverlays(this)) {
-            FloatingControlService.start(this)
-        }
+        if (Settings.canDrawOverlays(this)) FloatingControlService.start(this)
     }
 
     private val configBroadcastReceiver = object : BroadcastReceiver() {
@@ -162,7 +164,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             VirtualCamTheme(darkTheme = true) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-                VirtualCamAppShell(
+                JrsVCamShell(
                     viewModel = viewModel,
                     feedbackMessage = uiState.feedbackMessage,
                     onPickVideo = {
@@ -230,7 +232,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VirtualCamAppShell(
+private fun JrsVCamShell(
     viewModel: VirtualCamViewModel,
     feedbackMessage: String?,
     onPickVideo: () -> Unit,
@@ -240,7 +242,7 @@ private fun VirtualCamAppShell(
     onToggleFloatingOverlay: (Boolean) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    var currentTab by rememberSaveable { mutableStateOf(VirtualCamTab.STUDIO) }
+    var currentTab by rememberSaveable { mutableStateOf(VirtualCamTab.HOME) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(feedbackMessage) {
@@ -259,10 +261,54 @@ private fun VirtualCamAppShell(
             topBar = {
                 CenterAlignedTopAppBar(
                     title = {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.titleLarge
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.jrs_vcam_logo),
+                                contentDescription = stringResource(R.string.app_name),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        width = 1.5.dp,
+                                        brush = Brush.sweepGradient(listOf(NeonPurple, NeonCyan, NeonPurple)),
+                                        shape = CircleShape
+                                    )
+                            )
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                    },
+                    actions = {
+                        val rootOk = uiState.rootEnv.rootGranted
+                        Surface(
+                            shape = CircleShape,
+                            color = if (rootOk) EmeraldSignal.copy(alpha = 0.16f) else MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.padding(end = 12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (rootOk) EmeraldSignal else MaterialTheme.colorScheme.error)
+                                )
+                                Text(
+                                    text = if (rootOk) "ROOT" else "NO SU",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (rootOk) EmeraldSignal else MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
                     },
                     colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
                         containerColor = MaterialTheme.colorScheme.background
@@ -287,6 +333,11 @@ private fun VirtualCamAppShell(
                                     )
                                 },
                                 label = { Text(stringResource(tab.labelRes)) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                ),
                                 modifier = Modifier.testTag(tab.testTag)
                             )
                         }
@@ -324,7 +375,7 @@ private fun VirtualCamAppShell(
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     when (currentTab) {
-                        VirtualCamTab.STUDIO -> StudioScreen(
+                        VirtualCamTab.HOME -> StudioScreen(
                             state = uiState,
                             onPickVideo = onPickVideo,
                             onPickPhoto = onPickPhoto,
@@ -337,24 +388,29 @@ private fun VirtualCamAppShell(
                             onToggleLoop = viewModel::setLoopVideo,
                             onToggleMirror = viewModel::setMirrorHorizontal,
                             onCycleRotation = viewModel::cycleRotation,
+                            onSetResolution = viewModel::setResolution,
+                            onSetFps = viewModel::setTargetFps,
                             onTogglePreviewPlaying = viewModel::togglePreviewPlaying,
                             onRequestOverlayPermission = onRequestOverlayPermission,
                             onToggleFloatingOverlay = onToggleFloatingOverlay,
                             onSelectInjectionMethod = viewModel::setInjectionMethod,
                             onStartRootDaemon = viewModel::startOrRestartRootDaemon,
                             onStopRootDaemon = viewModel::stopRootDaemon,
-                            onProbeRoot = viewModel::probeRootEnvironment,
-                            onGrantRootSetup = viewModel::grantRootOverlayAndWhitelist
+                            onOpenRootTab = { currentTab = VirtualCamTab.ROOT }
                         )
 
-                        VirtualCamTab.SCOPES -> ScopesScreen(
+                        VirtualCamTab.APPS -> ScopesScreen(
                             config = uiState.config,
+                            installedApps = uiState.installedApps,
+                            isLoadingApps = uiState.isLoadingApps,
                             rootGranted = uiState.rootEnv.rootGranted,
                             isRootBusy = uiState.isRootActionBusy,
                             onToggleAllowAllTargets = viewModel::setAllowAllTargetApps,
                             onToggleAutoApplyPresets = viewModel::setAutoApplyPresets,
+                            onRefreshInstalledApps = viewModel::loadInstalledApps,
                             onForceStopTargets = viewModel::forceStopEnabledTargets,
                             onToggleTargetApp = viewModel::toggleTargetApp,
+                            onPickInstalledApp = viewModel::addOrToggleInstalledApp,
                             onSavePreset = viewModel::saveCurrentAsPreset,
                             onApplyPreset = viewModel::applyPreset,
                             onDeletePreset = viewModel::deletePreset,
@@ -362,9 +418,13 @@ private fun VirtualCamAppShell(
                             onRemoveCustomPackage = viewModel::removeCustomTargetApp
                         )
 
-                        VirtualCamTab.NOTES -> NotesScreen(
+                        VirtualCamTab.ROOT -> NotesScreen(
                             state = uiState,
                             onProbeRoot = viewModel::probeRootEnvironment,
+                            onRunFix = viewModel::runHealthFix,
+                            onLoadV4l2 = viewModel::loadV4l2Loopback,
+                            onApplySelinux = viewModel::applySelinuxRules,
+                            onGrantSetup = viewModel::grantRootOverlayAndWhitelist,
                             onRestartCameraServer = viewModel::restartCameraServer,
                             onInstallMagiskModule = viewModel::installMagiskModule,
                             onRemoveMagiskModule = viewModel::removeMagiskModule,
@@ -372,7 +432,7 @@ private fun VirtualCamAppShell(
                             onToggleUseRootLogs = viewModel::setUseRootLogs,
                             onRefreshLogs = { viewModel.refreshLogs() },
                             onClearLogs = viewModel::clearLogs,
-                            onLogsCopied = { viewModel.showFeedback("Copied diagnostic logs to clipboard") }
+                            onLogsCopied = { viewModel.showFeedback("Logs copied") }
                         )
                     }
                 }

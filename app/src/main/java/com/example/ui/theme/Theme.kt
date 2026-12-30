@@ -1,7 +1,6 @@
 package com.example.ui.theme
 
 import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -11,15 +10,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
-private val StudioDarkColorScheme = darkColorScheme(
-    primary = EmeraldSignal,
-    onPrimary = Color(0xFF022C22),
-    primaryContainer = EmeraldContainer,
-    onPrimaryContainer = EmeraldOnContainer,
-    secondary = CyanOptic,
-    onSecondary = Color(0xFF082F49),
-    secondaryContainer = CyanContainer,
-    onSecondaryContainer = CyanOnContainer,
+private val JrsDarkColorScheme = darkColorScheme(
+    primary = NeonCyan,
+    onPrimary = Color(0xFF042029),
+    primaryContainer = NeonCyanContainer,
+    onPrimaryContainer = NeonCyanOnContainer,
+    secondary = NeonViolet,
+    onSecondary = Color(0xFF1F0338),
+    secondaryContainer = NeonPurpleContainer,
+    onSecondaryContainer = NeonPurpleOnContainer,
     tertiary = AmberBypass,
     onTertiary = Color(0xFF451A03),
     tertiaryContainer = AmberContainer,
@@ -38,15 +37,15 @@ private val StudioDarkColorScheme = darkColorScheme(
     outline = StudioBorder
 )
 
-private val StudioLightColorScheme = lightColorScheme(
-    primary = EmeraldDeep,
+private val JrsLightColorScheme = lightColorScheme(
+    primary = Color(0xFF0891B2),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFD1FAE5),
-    onPrimaryContainer = Color(0xFF064E3B),
-    secondary = CyanDeep,
+    primaryContainer = Color(0xFFCFFAFE),
+    onPrimaryContainer = Color(0xFF164E63),
+    secondary = Color(0xFF9333EA),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE0F2FE),
-    onSecondaryContainer = Color(0xFF0C4A6E),
+    secondaryContainer = Color(0xFFF3E8FF),
+    onSecondaryContainer = Color(0xFF581C87),
     tertiary = Color(0xFFD97706),
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFFEF3C7),
@@ -74,8 +73,8 @@ fun VirtualCamTheme(
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> StudioDarkColorScheme
-        else -> StudioLightColorScheme
+        darkTheme -> JrsDarkColorScheme
+        else -> JrsLightColorScheme
     }
 
     MaterialTheme(

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "VirtualCam"
+rootProject.name = "JRS V CAM"
 
 include(":app")

@@ -2,19 +2,18 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.MediaPlayer
-import android.net.Uri
+import android.media.MediaMetadataRetriever
+import android.widget.MediaController
 import android.widget.VideoView
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,48 +23,42 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.CheckCircleOutline
-import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Rotate90DegreesCw
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -77,7 +70,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -93,14 +85,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.model.MediaKind
-import com.example.model.RootEnvironmentInfo
 import com.example.model.RootInjectionMethod
-import com.example.model.VirtualCamConfig
+import com.example.model.SelectedMediaInfo
 import com.example.ui.VirtualCamUiState
-import java.io.File
-import java.util.Locale
+import com.example.ui.theme.AmberBypass
+import com.example.ui.theme.EmeraldSignal
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonPurple
+import com.example.ui.theme.NeonViolet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun StudioScreen(
@@ -116,694 +111,642 @@ fun StudioScreen(
     onToggleLoop: (Boolean) -> Unit,
     onToggleMirror: (Boolean) -> Unit,
     onCycleRotation: () -> Unit,
+    onSetResolution: (Int, Int) -> Unit,
+    onSetFps: (Int) -> Unit,
     onTogglePreviewPlaying: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onToggleFloatingOverlay: (Boolean) -> Unit,
     onSelectInjectionMethod: (RootInjectionMethod) -> Unit,
     onStartRootDaemon: () -> Unit,
     onStopRootDaemon: () -> Unit,
-    onProbeRoot: () -> Unit,
-    onGrantRootSetup: () -> Unit,
-    modifier: Modifier = Modifier
+    onOpenRootTab: () -> Unit
 ) {
-    val config = state.config
-    val scrollState = rememberScrollState()
+    val cfg = state.config
+    val env = state.rootEnv
+    val isLive = cfg.isEffectivelyArmed
+    val warnings = remember(cfg.selectedMedia) { cfg.selectedMedia.buildPreCheckWarnings() }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Column(
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .widthIn(max = 640.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            HookStatusBanner(
-                config = config,
-                rootEnv = state.rootEnv,
-                isProbingRoot = state.isProbingRoot,
-                isRootBusy = state.isRootActionBusy,
-                canDrawOverlays = state.canDrawOverlays,
-                onToggleEnabled = onToggleEnabled,
-                onToggleQuickBypass = onToggleQuickBypass,
-                onSelectInjectionMethod = onSelectInjectionMethod,
-                onStartRootDaemon = onStartRootDaemon,
-                onStopRootDaemon = onStopRootDaemon,
-                onProbeRoot = onProbeRoot,
-                onGrantRootSetup = onGrantRootSetup
-            )
-
-            ViewfinderPreviewCard(
-                config = config,
-                isImporting = state.isImporting,
-                isPreviewPlaying = state.isPreviewPlaying,
-                onTogglePreviewPlaying = onTogglePreviewPlaying
-            )
-
-            if (config.selectedMedia.hasMedia && config.selectedMedia.kind == MediaKind.VIDEO) {
-                VideoPreCheckCard(config = config)
-            }
-
-            MediaPickerDeck(
-                hasMedia = config.selectedMedia.hasMedia,
-                isImporting = state.isImporting,
-                onPickVideo = onPickVideo,
-                onPickPhoto = onPickPhoto,
-                onBrowseFiles = onBrowseFiles,
-                onClearMedia = onClearMedia
-            )
-
-            FloatingOverlayCard(
-                canDrawOverlays = state.canDrawOverlays,
-                overlayRunning = config.overlayRunning,
-                onRequestOverlayPermission = onRequestOverlayPermission,
-                onToggleFloatingOverlay = onToggleFloatingOverlay
-            )
-
-            PipelineControlsCard(
-                config = config,
-                onToggleAudio = onToggleAudio,
-                onToggleMic = onToggleMic,
-                onToggleLoop = onToggleLoop,
-                onToggleMirror = onToggleMirror,
-                onCycleRotation = onCycleRotation
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun HookStatusBanner(
-    config: VirtualCamConfig,
-    rootEnv: RootEnvironmentInfo,
-    isProbingRoot: Boolean,
-    isRootBusy: Boolean,
-    canDrawOverlays: Boolean,
-    onToggleEnabled: (Boolean) -> Unit,
-    onToggleQuickBypass: () -> Unit,
-    onSelectInjectionMethod: (RootInjectionMethod) -> Unit,
-    onStartRootDaemon: () -> Unit,
-    onStopRootDaemon: () -> Unit,
-    onProbeRoot: () -> Unit,
-    onGrantRootSetup: () -> Unit
-) {
-    val statusColor by animateColorAsState(
-        targetValue = when {
-            config.forceBypass -> MaterialTheme.colorScheme.tertiary
-            config.isEffectivelyArmed && rootEnv.daemonRunning -> MaterialTheme.colorScheme.primary
-            config.isEffectivelyArmed -> MaterialTheme.colorScheme.secondary
-            config.enabled -> MaterialTheme.colorScheme.secondary
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        label = "statusColor"
-    )
-
-    val statusTitle = when {
-        config.forceBypass -> "BYPASS ACTIVE (ORIGINAL CAMERA)"
-        config.isEffectivelyArmed && rootEnv.daemonRunning -> "ROOT DAEMON ARMED (PID ${rootEnv.daemonPid ?: "ON"})"
-        config.isEffectivelyArmed -> "MEDIA ARMED — START ROOT DAEMON"
-        config.enabled -> "AWAITING MEDIA"
-        else -> "DIRECT ROOT STANDBY"
-    }
-
-    val statusSubtitle = when {
-        config.forceBypass -> "Passing original camera cleanly (root daemon paused output)"
-        config.isEffectivelyArmed -> "Method: ${config.injectionMethod.title}"
-        config.enabled -> "Select a video or photo below to stage into /data/local/tmp/virtualcam"
-        else -> "Standalone direct root engine — no LSPosed or Xposed required"
-    }
-
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(statusColor)
-                    )
-                    Column {
-                        Text(
-                            text = statusTitle,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = statusColor,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = statusSubtitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Switch(
-                    checked = config.enabled,
-                    onCheckedChange = onToggleEnabled,
-                    modifier = Modifier.testTag("master_enable_switch"),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primary
-                    )
-                )
-            }
-
-            // Live Status Indicator Strip
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.testTag("live_status_strip")
-            ) {
-                TelemetryPill(
-                    label = if (config.isEffectivelyArmed) "MODE: VIRTUAL" else "MODE: BYPASS"
-                )
-                TelemetryPill(
-                    label = if (rootEnv.rootGranted) {
-                        "ROOT: ${rootEnv.rootManager.uppercase(Locale.US)}"
-                    } else if (rootEnv.probed) {
-                        "ROOT: DENIED"
-                    } else {
-                        "ROOT: CHECKING"
-                    }
-                )
-                TelemetryPill(
-                    label = "SELINUX: ${rootEnv.selinuxMode.uppercase(Locale.US)}"
-                )
-                TelemetryPill(
-                    label = when {
-                        config.overlayRunning -> "OVERLAY: ACTIVE"
-                        canDrawOverlays -> "OVERLAY: READY"
-                        else -> "OVERLAY: NEEDED"
-                    }
-                )
-                TelemetryPill(
-                    label = if (config.audioEnabled) "VID SOUND: ON" else "VID SOUND: OFF"
-                )
-                TelemetryPill(
-                    label = if (config.micEnabled) "MAIN MIC: ON" else "MAIN MIC: MUTED"
-                )
-            }
-
-            // Direct Root Injection Method Selector
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                RootInjectionMethod.entries.forEach { method ->
-                    FilterChip(
-                        selected = config.injectionMethod == method,
-                        onClick = { onSelectInjectionMethod(method) },
-                        label = { Text(method.shortLabel) },
-                        modifier = Modifier.testTag("method_chip_${method.wireValue}")
-                    )
-                }
-            }
-
-            // Root Daemon Start/Stop + Re-probe + Bypass Controls
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = if (rootEnv.daemonRunning) onStopRootDaemon else onStartRootDaemon,
-                    enabled = rootEnv.rootGranted && !isRootBusy,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("root_daemon_toggle_button"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (rootEnv.daemonRunning) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        }
-                    )
-                ) {
-                    Icon(
-                        imageVector = if (rootEnv.daemonRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = when {
-                            isRootBusy -> "Working..."
-                            rootEnv.daemonRunning -> "Stop Daemon"
-                            else -> "Start Root Daemon"
-                        },
-                        maxLines = 1
-                    )
-                }
-
-                FilledTonalButton(
-                    onClick = onToggleQuickBypass,
-                    enabled = config.enabled,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("quick_bypass_button"),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = if (config.forceBypass) {
-                            MaterialTheme.colorScheme.tertiaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        contentColor = if (config.forceBypass) {
-                            MaterialTheme.colorScheme.onTertiaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        }
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Cameraswitch,
-                        contentDescription = "Quick bypass hardware camera",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (config.forceBypass) "Resume" else stringResource(R.string.action_quick_bypass),
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                StatusBadgeChip(
-                    icon = if (rootEnv.rootGranted) Icons.Default.Shield else Icons.Default.WarningAmber,
-                    label = if (rootEnv.rootGranted) {
-                        "Direct Root Ready • ${rootEnv.v4l2Nodes.size} V4L2 node(s)"
-                    } else {
-                        "Root Required (Grant su in Magisk/KSU/APatch)"
-                    },
-                    tint = if (rootEnv.rootGranted) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.tertiary
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-
-                IconButton(
-                    onClick = onProbeRoot,
-                    enabled = !isProbingRoot,
-                    modifier = Modifier.testTag("probe_root_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Re-check root environment",
-                        tint = MaterialTheme.colorScheme.secondary
-                    )
-                }
-            }
-
-            if (rootEnv.rootGranted && !canDrawOverlays) {
-                OutlinedButton(
-                    onClick = onGrantRootSetup,
-                    enabled = !isRootBusy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("one_tap_root_setup_button"),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Security,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("One-Tap Root Setup (Overlay & Whitelist)")
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun VideoPreCheckCard(config: VirtualCamConfig) {
-    val media = config.selectedMedia
-    val warnings = remember(media) { media.buildPreCheckWarnings() }
-
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("video_precheck_card")
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = if (warnings.isEmpty()) {
-                        Icons.Default.CheckCircleOutline
-                    } else {
-                        Icons.Default.WarningAmber
-                    },
-                    contentDescription = null,
-                    tint = if (warnings.isEmpty()) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.tertiary
-                    }
-                )
-                Text(
-                    text = "Video Stream Pre-Check",
-                    style = MaterialTheme.typography.titleMedium
-                )
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (media.fps > 0f) {
-                    TelemetryPill(label = String.format(Locale.US, "%.0f FPS", media.fps))
-                }
-                if (media.videoCodec.isNotBlank()) {
-                    TelemetryPill(label = media.videoCodec.uppercase(Locale.US))
-                }
-                TelemetryPill(
-                    label = if (media.hasAudioTrack) {
-                        val rate = if (media.audioSampleRate > 0) " ${media.audioSampleRate / 1000}kHz" else ""
-                        "AUDIO TRACK$rate"
-                    } else {
-                        "NO AUDIO TRACK"
-                    }
-                )
-                if (media.videoRotationDegrees != 0) {
-                    TelemetryPill(label = "META ROT ${media.videoRotationDegrees}°")
-                }
-            }
-
-            if (warnings.isEmpty()) {
-                Text(
-                    text = "Optimal H.264/MP4 parameters detected for imo, WhatsApp, and OmeTV WebRTC pipelines.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            } else {
-                warnings.forEach { warning ->
-                    val accent = if (warning.isSevere) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.tertiary
-                    }
+            // Compact Hook Readiness Banner (only when action needed)
+            if (!env.isCameraHookReady && env.probed) {
+                item {
                     Surface(
-                        color = accent.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(16.dp),
+                        color = AmberBypass.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, AmberBypass.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenRootTab)
+                            .testTag("root_warning_banner")
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = warning.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = accent,
-                                fontWeight = FontWeight.Bold
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = null,
+                                tint = AmberBypass,
+                                modifier = Modifier.size(20.dp)
                             )
                             Text(
-                                text = warning.detail,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                text = when {
+                                    !env.rootGranted -> "Root required"
+                                    !env.hasV4l2Loopback -> "V4L2 driver missing"
+                                    !env.ffmpegAvailable -> "ffmpeg missing"
+                                    else -> "Check root setup"
+                                },
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "FIX →",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = AmberBypass
                             )
                         }
                     }
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun FloatingOverlayCard(
-    canDrawOverlays: Boolean,
-    overlayRunning: Boolean,
-    onRequestOverlayPermission: () -> Unit,
-    onToggleFloatingOverlay: (Boolean) -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            // Viewfinder Hero Card
+            item {
+                ViewfinderCard(
+                    media = cfg.selectedMedia,
+                    isLive = isLive,
+                    isBypassed = cfg.forceBypass,
+                    isPlaying = state.isPreviewPlaying,
+                    isImporting = state.isImporting,
+                    mirrorHorizontal = cfg.mirrorHorizontal,
+                    rotationDegrees = cfg.rotationDegrees,
+                    loopVideo = cfg.loopVideo,
+                    audioEnabled = cfg.audioEnabled,
+                    onTogglePreviewPlaying = onTogglePreviewPlaying,
+                    onClearMedia = onClearMedia
+                )
+            }
+
+            // Primary Master Control Row
+            item {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Layers,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary
-                    )
-                    Column {
-                        Text(
-                            text = "Floating Quick-Switch Overlay",
-                            style = MaterialTheme.typography.titleMedium
+                    val masterColors = when {
+                        isLive -> ButtonDefaults.buttonColors(
+                            containerColor = EmeraldSignal,
+                            contentColor = Color(0xFF022C22)
                         )
+                        else -> ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                    Button(
+                        onClick = { onToggleEnabled(!cfg.enabled) },
+                        colors = masterColors,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .height(56.dp)
+                            .testTag("master_power_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isLive) Icons.Filled.CheckCircle else Icons.Filled.PowerSettingsNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.size(8.dp))
                         Text(
-                            text = if (canDrawOverlays) {
-                                "Switch Virtual/Real camera, Video Sound, and Mic live over calls"
-                            } else {
-                                "Requires Display Over Other Apps permission"
+                            text = when {
+                                isLive -> "LIVE ON"
+                                cfg.enabled && !cfg.selectedMedia.hasMedia -> "PICK MEDIA"
+                                else -> "START CAM"
                             },
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onToggleQuickBypass,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (cfg.forceBypass) AmberBypass else MaterialTheme.colorScheme.outline
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (cfg.forceBypass) AmberBypass.copy(alpha = 0.16f) else Color.Transparent,
+                            contentColor = if (cfg.forceBypass) AmberBypass else MaterialTheme.colorScheme.onSurface
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(56.dp)
+                            .testTag("quick_bypass_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SwapHoriz,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text(
+                            text = if (cfg.forceBypass) "REAL" else "BYPASS",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
+            }
+
+            // Media Picker Buttons
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    PickerTile(
+                        icon = Icons.Filled.Videocam,
+                        label = stringResource(R.string.action_pick_video),
+                        accent = NeonCyan,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("pick_video_button"),
+                        onClick = onPickVideo
+                    )
+                    PickerTile(
+                        icon = Icons.Filled.Image,
+                        label = stringResource(R.string.action_pick_photo),
+                        accent = NeonViolet,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("pick_photo_button"),
+                        onClick = onPickPhoto
+                    )
+                    PickerTile(
+                        icon = Icons.Filled.FolderOpen,
+                        label = stringResource(R.string.action_pick_document),
+                        accent = NeonPurple,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("browse_files_button"),
+                        onClick = onBrowseFiles
+                    )
+                }
+            }
+
+            // Media Warnings (compact chips only)
+            item {
+                AnimatedVisibility(visible = warnings.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        warnings.take(2).forEach { w ->
+                            val tint = if (w.isSevere) MaterialTheme.colorScheme.error else AmberBypass
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = tint.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, tint.copy(alpha = 0.4f)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = w.title,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = tint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick Controls Grid
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Controls",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                }
 
-                if (canDrawOverlays) {
-                    Switch(
-                        checked = overlayRunning,
-                        onCheckedChange = onToggleFloatingOverlay,
-                        modifier = Modifier.testTag("overlay_toggle_switch")
-                    )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TogglePill(
+                                label = if (cfg.audioEnabled) "Sound" else "Muted",
+                                icon = if (cfg.audioEnabled) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
+                                selected = cfg.audioEnabled,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("toggle_audio"),
+                                onClick = { onToggleAudio(!cfg.audioEnabled) }
+                            )
+                            TogglePill(
+                                label = if (cfg.micEnabled) "Mic ON" else "Mic OFF",
+                                icon = if (cfg.micEnabled) Icons.Filled.Mic else Icons.Filled.MicOff,
+                                selected = cfg.micEnabled,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("toggle_mic"),
+                                onClick = { onToggleMic(!cfg.micEnabled) }
+                            )
+                            TogglePill(
+                                label = "Loop",
+                                icon = Icons.Filled.Loop,
+                                selected = cfg.loopVideo,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("toggle_loop"),
+                                onClick = { onToggleLoop(!cfg.loopVideo) }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TogglePill(
+                                label = "Mirror",
+                                icon = Icons.Filled.Flip,
+                                selected = cfg.mirrorHorizontal,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("toggle_mirror"),
+                                onClick = { onToggleMirror(!cfg.mirrorHorizontal) }
+                            )
+                            TogglePill(
+                                label = "${cfg.rotationDegrees}°",
+                                icon = Icons.Filled.RotateRight,
+                                selected = cfg.rotationDegrees != 0,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("cycle_rotation"),
+                                onClick = onCycleRotation
+                            )
+                            TogglePill(
+                                label = if (cfg.targetHeight >= 1080) "1080p" else "720p",
+                                icon = Icons.Filled.Videocam,
+                                selected = cfg.targetHeight >= 1080,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("toggle_resolution"),
+                                onClick = {
+                                    if (cfg.targetHeight >= 1080) onSetResolution(1280, 720)
+                                    else onSetResolution(1920, 1080)
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(24, 30, 60).forEach { fps ->
+                                FilterChip(
+                                    selected = cfg.targetFps == fps,
+                                    onClick = { onSetFps(fps) },
+                                    label = {
+                                        Text(
+                                            "$fps FPS",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("fps_chip_$fps")
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            if (!canDrawOverlays) {
-                Button(
-                    onClick = onRequestOverlayPermission,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("overlay_permission_button"),
-                    shape = RoundedCornerShape(14.dp)
+            // Root Daemon & Engine Mode Card
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Layers,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Grant Display Over Other Apps")
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(if (env.daemonRunning) EmeraldSignal else AmberBypass)
+                                )
+                                Text(
+                                    text = if (env.daemonRunning) "Engine Running" else "Engine Stopped",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (env.daemonRunning) {
+                                    OutlinedButton(
+                                        onClick = onStopRootDaemon,
+                                        enabled = !state.isRootActionBusy,
+                                        contentPadding = PaddingValues(horizontal = 14.dp),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("stop_daemon_button")
+                                    ) {
+                                        Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text("Stop")
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = onStartRootDaemon,
+                                        enabled = !state.isRootActionBusy && env.rootGranted,
+                                        contentPadding = PaddingValues(horizontal = 14.dp),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("start_daemon_button")
+                                    ) {
+                                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text("Start")
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            RootInjectionMethod.entries.forEach { method ->
+                                FilterChip(
+                                    selected = cfg.injectionMethod == method,
+                                    onClick = { onSelectInjectionMethod(method) },
+                                    label = {
+                                        Text(
+                                            method.shortLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("method_chip_${method.wireValue}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Floating Quick-Switch Overlay Card
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PictureInPictureAlt,
+                            contentDescription = null,
+                            tint = NeonCyan
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Floating Button",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = if (state.canDrawOverlays) "Ready" else "Tap to allow",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!state.canDrawOverlays) {
+                            OutlinedButton(
+                                onClick = onRequestOverlayPermission,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("request_overlay_button")
+                            ) {
+                                Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text("Allow")
+                            }
+                        } else {
+                            Switch(
+                                checked = cfg.overlayRunning,
+                                onCheckedChange = onToggleFloatingOverlay,
+                                modifier = Modifier.testTag("overlay_switch")
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ViewfinderPreviewCard(
-    config: VirtualCamConfig,
+private fun ViewfinderCard(
+    media: SelectedMediaInfo,
+    isLive: Boolean,
+    isBypassed: Boolean,
+    isPlaying: Boolean,
     isImporting: Boolean,
-    isPreviewPlaying: Boolean,
-    onTogglePreviewPlaying: () -> Unit
+    mirrorHorizontal: Boolean,
+    rotationDegrees: Int,
+    loopVideo: Boolean,
+    audioEnabled: Boolean,
+    onTogglePreviewPlaying: () -> Unit,
+    onClearMedia: () -> Unit
 ) {
-    val media = config.selectedMedia
-    Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    val borderBrush = when {
+        isLive -> Brush.linearGradient(listOf(EmeraldSignal, NeonCyan))
+        isBypassed -> Brush.linearGradient(listOf(AmberBypass, AmberBypass))
+        else -> Brush.linearGradient(listOf(NeonPurple, NeonCyan))
+    }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = Color(0xFF0A0817),
+        border = BorderStroke(1.5.dp, borderBrush),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
+            .aspectRatio(16f / 10f)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 10f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF060911)),
-                contentAlignment = Alignment.Center
-            ) {
-                when {
-                    isImporting -> {
+        Box(modifier = Modifier.fillMaxSize()) {
+            when {
+                isImporting -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = NeonCyan)
+                    }
+                }
+                !media.hasMedia -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        NeonPurple.copy(alpha = 0.20f),
+                                        Color(0xFF07060F)
+                                    )
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.secondary)
+                            Image(
+                                painter = painterResource(id = R.drawable.jrs_vcam_logo),
+                                contentDescription = stringResource(R.string.app_name),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(92.dp)
+                                    .clip(CircleShape)
+                                    .border(2.dp, borderBrush, CircleShape)
+                            )
                             Text(
-                                text = "Copying media to module cache...",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "Select a Video or Photo",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
+                }
+                media.kind == MediaKind.IMAGE -> {
+                    ImagePreview(
+                        path = media.localFilePath,
+                        mirrorHorizontal = mirrorHorizontal,
+                        rotationDegrees = rotationDegrees
+                    )
+                }
+                else -> {
+                    VideoPreview(
+                        path = media.localFilePath,
+                        isPlaying = isPlaying,
+                        loopVideo = loopVideo,
+                        audioEnabled = audioEnabled,
+                        mirrorHorizontal = mirrorHorizontal,
+                        rotationDegrees = rotationDegrees
+                    )
+                }
+            }
 
-                    media.kind == MediaKind.VIDEO && media.hasMedia -> {
-                        VideoFeedPreview(
-                            filePath = media.localFilePath,
-                            isPlaying = isPreviewPlaying,
-                            audioEnabled = config.audioEnabled,
-                            loopVideo = config.loopVideo,
-                            mirrorHorizontal = config.mirrorHorizontal,
-                            rotationDegrees = config.rotationDegrees
-                        )
-                    }
-
-                    media.kind == MediaKind.IMAGE && media.hasMedia -> {
-                        ImageFeedPreview(
-                            filePath = media.localFilePath,
-                            mirrorHorizontal = config.mirrorHorizontal,
-                            rotationDegrees = config.rotationDegrees
-                        )
-                    }
-
-                    else -> {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_empty_viewfinder_1795267995405),
-                            contentDescription = "Virtual camera calibration viewfinder",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
+            // Top status badge + clear button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xBB07060F)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val dotColor = when {
+                            isLive -> EmeraldSignal
+                            isBypassed -> AmberBypass
+                            else -> NeonCyan
+                        }
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.Black.copy(alpha = 0.25f),
-                                            Color.Black.copy(alpha = 0.72f)
-                                        )
-                                    )
-                                )
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
                         )
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(16.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Videocam,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(32.dp)
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "NO ACTIVE CAMERA FEED",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Pick a video or photo below — no manual folder rename needed",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.8f)
-                            )
-                        }
+                        Text(
+                            text = when {
+                                isLive -> "LIVE"
+                                isBypassed -> "REAL CAM"
+                                media.hasMedia -> "READY"
+                                else -> "IDLE"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
                     }
                 }
 
-                ViewfinderReticleOverlay(
-                    accentColor = if (config.isEffectivelyArmed) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
-                    }
-                )
-
-                if (media.hasMedia && !isImporting) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.68f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(10.dp)
-                    ) {
-                        val micTag = if (config.micEnabled) "MIC ON" else "MIC MUTE"
-                        Text(
-                            text = if (media.kind == MediaKind.VIDEO) {
-                                val vidAudio = if (config.audioEnabled) "VID SOUND" else "VID MUTE"
-                                "$vidAudio • $micTag"
-                            } else {
-                                "STILL FRAME • $micTag"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-
-                    if (media.kind == MediaKind.VIDEO) {
+                if (media.hasMedia) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (media.kind == MediaKind.VIDEO) {
+                            IconButton(
+                                onClick = onTogglePreviewPlaying,
+                                modifier = Modifier
+                                    .background(Color(0xAA07060F), CircleShape)
+                                    .testTag("preview_play_pause_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    tint = Color.White
+                                )
+                            }
+                        }
                         IconButton(
-                            onClick = onTogglePreviewPlaying,
+                            onClick = onClearMedia,
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(8.dp)
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.65f))
-                                .testTag("preview_play_toggle")
+                                .background(Color(0xAA07060F), CircleShape)
+                                .testTag("clear_media_button")
                         ) {
                             Icon(
-                                imageVector = if (isPreviewPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (isPreviewPlaying) "Pause preview" else "Play preview",
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.action_clear_media),
                                 tint = Color.White
                             )
                         }
@@ -811,30 +754,28 @@ private fun ViewfinderPreviewCard(
                 }
             }
 
+            // Bottom file badge
             if (media.hasMedia) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = media.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        TelemetryPill(label = media.kind.name)
-                        if (media.width > 0 && media.height > 0) {
-                            TelemetryPill(label = "${media.width}×${media.height}")
-                        }
-                        if (media.durationMs > 0L) {
-                            TelemetryPill(label = formatDuration(media.durationMs))
-                        }
-                        if (media.sizeBytes > 0L) {
-                            TelemetryPill(label = formatFileSize(media.sizeBytes))
-                        }
-                        TelemetryPill(label = "ROOT STAGING IPC")
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xBB07060F),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                ) {
+                    val meta = buildString {
+                        append(media.displayName.ifBlank { media.kind.wireValue })
+                        if (media.width > 0 && media.height > 0) append("  •  ${media.width}×${media.height}")
+                        if (media.fps >= 1f) append("  •  ${media.fps.toInt()}fps")
                     }
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
             }
         }
@@ -842,49 +783,87 @@ private fun ViewfinderPreviewCard(
 }
 
 @Composable
-private fun VideoFeedPreview(
-    filePath: String,
+private fun ImagePreview(path: String, mirrorHorizontal: Boolean, rotationDegrees: Int) {
+    var bitmap by remember(path) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(path) {
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+        }
+    }
+    bitmap?.let { bmp ->
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = "Virtual photo preview",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = if (mirrorHorizontal) -1f else 1f
+                    rotationZ = rotationDegrees.toFloat()
+                }
+        )
+    }
+}
+
+@Composable
+private fun VideoPreview(
+    path: String,
     isPlaying: Boolean,
-    audioEnabled: Boolean,
     loopVideo: Boolean,
+    audioEnabled: Boolean,
     mirrorHorizontal: Boolean,
     rotationDegrees: Int
 ) {
-    var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
-
-    LaunchedEffect(audioEnabled, activePlayer) {
-        val vol = if (audioEnabled) 1f else 0f
-        runCatching { activePlayer?.setVolume(vol, vol) }
-    }
-
-    LaunchedEffect(loopVideo, activePlayer) {
-        runCatching { activePlayer?.isLooping = loopVideo }
-    }
-
-    DisposableEffect(filePath) {
-        onDispose {
-            activePlayer = null
+    var fallbackThumb by remember(path) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(path) {
+        fallbackThumb = withContext(Dispatchers.IO) {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(path)
+                mmr.getFrameAtTime(0)
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { mmr.release() }
+            }
         }
     }
 
+    val fileExists = remember(path) { File(path).exists() }
+    if (!fileExists) {
+        fallbackThumb?.let {
+            Image(
+                bitmap = it.asImageBitmap(),
+                contentDescription = "Video preview",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        return
+    }
+
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
     AndroidView(
-        factory = { ctx ->
-            VideoView(ctx).apply {
-                setVideoURI(Uri.fromFile(File(filePath)))
+        factory = { context ->
+            VideoView(context).apply {
+                val controller = MediaController(context)
+                controller.visibility = android.view.View.GONE
+                setVideoPath(path)
                 setOnPreparedListener { mp ->
-                    activePlayer = mp
                     mp.isLooping = loopVideo
                     val vol = if (audioEnabled) 1f else 0f
                     mp.setVolume(vol, vol)
-                    if (isPlaying) start()
+                    if (isPlaying) start() else pause()
                 }
+                setOnErrorListener { _, _, _ -> true }
+                videoViewRef = this
             }
         },
-        update = { view ->
-            if (isPlaying && !view.isPlaying) {
-                view.start()
-            } else if (!isPlaying && view.isPlaying) {
-                view.pause()
+        update = { vv ->
+            if (isPlaying && !vv.isPlaying) {
+                runCatching { vv.start() }
+            } else if (!isPlaying && vv.isPlaying) {
+                runCatching { vv.pause() }
             }
         },
         modifier = Modifier
@@ -894,394 +873,92 @@ private fun VideoFeedPreview(
                 rotationZ = rotationDegrees.toFloat()
             }
     )
-}
 
-@Composable
-private fun ImageFeedPreview(
-    filePath: String,
-    mirrorHorizontal: Boolean,
-    rotationDegrees: Int
-) {
-    var bitmap by remember(filePath) { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(filePath) {
-        bitmap = withContext(Dispatchers.IO) {
-            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-            BitmapFactory.decodeFile(filePath, opts)
-        }
-    }
-
-    val bmp = bitmap
-    if (bmp != null) {
-        Image(
-            bitmap = bmp.asImageBitmap(),
-            contentDescription = "Selected virtual camera photo preview",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = if (mirrorHorizontal) -1f else 1f
-                    rotationZ = rotationDegrees.toFloat()
-                }
-        )
-    } else {
-        CircularProgressIndicator(color = MaterialTheme.colorScheme.secondary)
-    }
-}
-
-@Composable
-private fun ViewfinderReticleOverlay(accentColor: Color) {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val stroke = 2.dp.toPx()
-        val corner = 18.dp.toPx()
-        val pad = 10.dp.toPx()
-
-        drawLine(accentColor, Offset(pad, pad), Offset(pad + corner, pad), stroke)
-        drawLine(accentColor, Offset(pad, pad), Offset(pad, pad + corner), stroke)
-        drawLine(accentColor, Offset(size.width - pad, pad), Offset(size.width - pad - corner, pad), stroke)
-        drawLine(accentColor, Offset(size.width - pad, pad), Offset(size.width - pad, pad + corner), stroke)
-        drawLine(accentColor, Offset(pad, size.height - pad), Offset(pad + corner, size.height - pad), stroke)
-        drawLine(accentColor, Offset(pad, size.height - pad), Offset(pad, size.height - pad - corner), stroke)
-        drawLine(accentColor, Offset(size.width - pad, size.height - pad), Offset(size.width - pad - corner, size.height - pad), stroke)
-        drawLine(accentColor, Offset(size.width - pad, size.height - pad), Offset(size.width - pad, size.height - pad - corner), stroke)
-    }
-}
-
-@Composable
-private fun MediaPickerDeck(
-    hasMedia: Boolean,
-    isImporting: Boolean,
-    onPickVideo: () -> Unit,
-    onPickPhoto: () -> Unit,
-    onBrowseFiles: () -> Unit,
-    onClearMedia: () -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = "Media Source Picker",
-                style = MaterialTheme.typography.titleMedium
-            )
-            Text(
-                text = "Choose any video or photo. VirtualCam copies it locally and stages it to /data/local/tmp/virtualcam for the root daemon & V4L2/ALSA pipeline.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = onPickVideo,
-                    enabled = !isImporting,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
-                        .testTag("pick_video_button"),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Videocam,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.action_pick_video))
-                }
-
-                FilledTonalButton(
-                    onClick = onPickPhoto,
-                    enabled = !isImporting,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
-                        .testTag("pick_photo_button"),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PhotoLibrary,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.action_pick_photo))
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onBrowseFiles,
-                    enabled = !isImporting,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("browse_files_button"),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FolderOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.action_pick_document))
-                }
-
-                if (hasMedia) {
-                    OutlinedButton(
-                        onClick = onClearMedia,
-                        enabled = !isImporting,
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("clear_media_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = "Clear selected media",
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Clear")
-                    }
-                }
-            }
+    DisposableEffect(path) {
+        onDispose {
+            runCatching { videoViewRef?.stopPlayback() }
         }
     }
 }
 
 @Composable
-private fun PipelineControlsCard(
-    config: VirtualCamConfig,
-    onToggleAudio: (Boolean) -> Unit,
-    onToggleMic: (Boolean) -> Unit,
-    onToggleLoop: (Boolean) -> Unit,
-    onToggleMirror: (Boolean) -> Unit,
-    onCycleRotation: () -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = "Audio Routing & Optics Pipeline",
-                style = MaterialTheme.typography.titleMedium
-            )
-
-            ControlToggleRow(
-                icon = if (config.audioEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                title = "Video Audio (Send to Call)",
-                subtitle = if (config.audioEnabled) {
-                    "Injects video sound directly into call AudioRecord stream"
-                } else {
-                    "Video audio muted (silent video feed)"
-                },
-                checked = config.audioEnabled,
-                onCheckedChange = onToggleAudio,
-                testTag = "audio_playback_switch"
-            )
-
-            ControlToggleRow(
-                icon = if (config.micEnabled) Icons.Default.Mic else Icons.Default.MicOff,
-                title = "Main Device Microphone",
-                subtitle = if (config.micEnabled) {
-                    "Your phone microphone sound is active in calls"
-                } else {
-                    "Device microphone muted (only video audio if enabled)"
-                },
-                checked = config.micEnabled,
-                onCheckedChange = onToggleMic,
-                testTag = "main_mic_switch"
-            )
-
-            ControlToggleRow(
-                icon = Icons.Default.Loop,
-                title = "Loop Video Feed",
-                subtitle = "Seamlessly restart video at end-of-stream",
-                checked = config.loopVideo,
-                onCheckedChange = onToggleLoop,
-                testTag = "loop_video_switch"
-            )
-
-            ControlToggleRow(
-                icon = Icons.Default.Flip,
-                title = "Horizontal Mirror",
-                subtitle = "Flip frames horizontally for front-facing camera parity",
-                checked = config.mirrorHorizontal,
-                onCheckedChange = onToggleMirror,
-                testTag = "mirror_horizontal_switch"
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Rotate90DegreesCw,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary
-                    )
-                    Column {
-                        Text(
-                            text = "Sensor Orientation",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "Rotate injected frames before surface post",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                FilledTonalButton(
-                    onClick = onCycleRotation,
-                    modifier = Modifier.testTag("rotation_cycle_button")
-                ) {
-                    Text(
-                        text = "${config.rotationDegrees}°",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ControlToggleRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    testTag: String
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 8.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(testTag)
-        )
-    }
-}
-
-@Composable
-private fun StatusBadgeChip(
+private fun PickerTile(
     icon: ImageVector,
     label: String,
-    tint: Color,
-    modifier: Modifier = Modifier
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
 ) {
     Surface(
-        color = tint.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = accent.copy(alpha = 0.13f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
         modifier = modifier
+            .height(64.dp)
+            .clickable(onClick = onClick)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(15.dp)
+                contentDescription = label,
+                tint = accent,
+                modifier = Modifier.size(22.dp)
             )
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = tint,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun TogglePill(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+    val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val border = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        border = BorderStroke(1.dp, border),
+        modifier = modifier
+            .height(48.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = fg,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.size(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
     }
-}
-
-@Composable
-private fun TelemetryPill(label: String) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(8.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.secondary,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
-    }
-}
-
-private fun formatDuration(durationMs: Long): String {
-    val totalSec = (durationMs / 1000L).coerceAtLeast(0L)
-    val mins = totalSec / 60L
-    val secs = totalSec % 60L
-    return String.format(Locale.US, "%02d:%02d", mins, secs)
-}
-
-private fun formatFileSize(bytes: Long): String {
-    if (bytes < 1024L) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
-    val mb = kb / 1024.0
-    return String.format(Locale.US, "%.1f MB", mb)
 }
