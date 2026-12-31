@@ -257,6 +257,71 @@ class ExampleRobolectricTest {
             assertTrue(it.moveToFirst())
             assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_V4L2_DEVICE_PATH) >= 0)
             assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_INJECTION_METHOD) >= 0)
+            assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_PLAYBACK_SPEED) >= 0)
+            assertTrue(it.getColumnIndex(VirtualCamConstants.KEY_ENABLED_PACKAGES) >= 0)
         }
+    }
+
+    @Test
+    fun `media provider heartbeat records active package and marks hook ready`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = VirtualCamRepository(context)
+        repo.saveConfig(repo.loadConfig().copy(lastHookReady = false))
+
+        val controller = Robolectric.buildContentProvider(VirtualCamMediaProvider::class.java)
+            .create(VirtualCamConstants.PROVIDER_AUTHORITY)
+        val provider = controller.get()
+        val now = 1_735_600_000_000L
+        val extras = android.os.Bundle().apply {
+            putString("pkg", "omegle.tv")
+            putLong("ts", now)
+        }
+
+        val reply = provider.call("heartbeat", "omegle.tv", extras)
+        assertNotNull(reply)
+        assertTrue(reply!!.getBoolean("ok"))
+        assertEquals("omegle.tv", VirtualCamMediaProvider.lastHookPackage)
+        assertEquals(now, VirtualCamMediaProvider.lastHookHeartbeatMs)
+        assertTrue(repo.loadConfig().lastHookReady)
+    }
+
+    @Test
+    fun `hookModuleActive makes environment camera ready without v4l2loopback or ffmpeg`() {
+        val env = RootEnvironmentInfo(
+            probed = true,
+            rootGranted = false,
+            hookModuleActive = true,
+            lastHookPackage = "com.whatsapp"
+        )
+        assertTrue(env.isCameraHookReady)
+
+        val cfg = VirtualCamConfig(
+            enabled = true,
+            selectedMedia = SelectedMediaInfo(
+                kind = MediaKind.VIDEO,
+                localFilePath = "/tmp/clip.mp4",
+                displayName = "clip.mp4"
+            )
+        )
+        val checks = RootHookController.buildHealthChecks(env, cfg)
+        assertTrue(checks.any { it.status == HealthStatus.PASS && it.detail.contains("com.whatsapp") })
+        assertEquals(
+            com.example.model.CamEngineState.LIVE_STREAMING,
+            cfg.resolveEngineState(hookReady = env.isCameraHookReady, daemonRunning = true)
+        )
+    }
+
+    @Test
+    fun `xposed init asset points to VirtualCamHookEntry and xposed_scope array exists`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val initEntry = context.assets.open("xposed_init").bufferedReader().use { it.readText().trim() }
+        assertEquals("com.example.xposed.VirtualCamHookEntry", initEntry)
+
+        val scopeId = context.resources.getIdentifier("xposed_scope", "array", context.packageName)
+        assertTrue(scopeId != 0)
+        val scopes = context.resources.getStringArray(scopeId)
+        assertTrue(scopes.contains("omegle.tv"))
+        assertTrue(scopes.contains("com.whatsapp"))
+        assertTrue(scopes.contains("com.imo.android.imoim"))
     }
 }

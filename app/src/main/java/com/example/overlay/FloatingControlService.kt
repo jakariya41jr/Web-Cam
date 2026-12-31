@@ -400,13 +400,13 @@ class FloatingControlService : Service() {
         if (rootView == null) return
         val actuallyLive = config.isActuallyLive
         val bypassed = config.forceBypass
-        val needsSetup = config.selectedMedia.hasMedia && !config.lastHookReady && !bypassed
+        val armedWaiting = config.enabled && config.selectedMedia.hasMedia && !config.lastHookReady && !bypassed
 
         val dotColor = when {
             actuallyLive -> Color.parseColor("#10B981")
-            needsSetup -> Color.parseColor("#F43F5E")
+            armedWaiting -> Color.parseColor("#22D3EE")
             bypassed -> Color.parseColor("#F59E0B")
-            else -> Color.parseColor("#22D3EE")
+            else -> Color.parseColor("#A855F7")
         }
         statusDot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -415,7 +415,7 @@ class FloatingControlService : Service() {
 
         pillLabel.text = when {
             actuallyLive -> "LIVE"
-            needsSetup -> "SETUP"
+            armedWaiting -> "ARMED"
             bypassed -> "REAL"
             !config.selectedMedia.hasMedia -> "NO FILE"
             else -> "READY"
@@ -425,12 +425,12 @@ class FloatingControlService : Service() {
             btnCameraMode,
             label = when {
                 actuallyLive -> "Cam: LIVE"
-                needsSetup -> "Cam: SETUP NEEDED"
+                armedWaiting -> "Cam: ARMED"
                 else -> "Cam: REAL"
             },
-            active = actuallyLive,
-            activeHex = "#064E3B",
-            inactiveHex = if (needsSetup) "#881337" else "#78350F"
+            active = actuallyLive || armedWaiting,
+            activeHex = if (actuallyLive) "#064E3B" else "#083344",
+            inactiveHex = "#78350F"
         )
         styleChip(
             btnVideoAudio,

@@ -141,36 +141,26 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(autoSetupStep = "Setting permissions...") }
             RootHookController.grantOverlayAndWhitelist()
 
-            if (!env.hasV4l2Loopback) {
-                _uiState.update { it.copy(autoSetupStep = "Loading camera driver...") }
-                RootHookController.loadV4l2Loopback()
-            }
-
-            if (!env.ffmpegAvailable && env.termuxInstalled) {
-                _uiState.update { it.copy(autoSetupStep = "Installing ffmpeg...") }
-                RootHookController.installFfmpegViaTermux()
-            }
-
             _uiState.update { it.copy(autoSetupStep = "Applying SELinux rules...") }
             RootHookController.applySelinuxRules(_uiState.value.config.v4l2DevicePath)
 
-            if (!env.magiskModuleInstalled) {
-                _uiState.update { it.copy(autoSetupStep = "Installing boot module...") }
-                RootHookController.installMagiskModule()
-            }
+            val currCfg = _uiState.value.config
+            _uiState.update { it.copy(autoSetupStep = "Staging media & restarting apps...") }
+            RootHookController.stageMediaAndSyncConfig(currCfg)
 
-            _uiState.update { it.copy(autoSetupStep = "Starting engine...") }
-            RootHookController.startDaemon(_uiState.value.config)
+            val enabledPkgs = currCfg.targetApps.filter { it.isEnabled }.map { it.packageName }
+            if (enabledPkgs.isNotEmpty()) {
+                RootHookController.forceStopTargetApps(enabledPkgs)
+            }
 
             env = RootHookController.probeEnvironment()
             applyProbedEnv(env)
 
             val ready = env.isCameraHookReady
-            val msg = when {
-                ready -> "All set! You're ready to go live"
-                !env.hasV4l2Loopback && !env.ffmpegAvailable -> "Driver & ffmpeg missing — see Fix Guide"
-                !env.hasV4l2Loopback -> "v4l2loopback.ko missing on kernel — see Fix Guide"
-                else -> "ffmpeg missing — see Fix Guide"
+            val msg = if (ready) {
+                "Ready! Open OmeTV / WhatsApp / imo"
+            } else {
+                "Prepared! Enable JRS V CAM in Vector/LSPosed once"
             }
 
             _uiState.update {
@@ -438,7 +428,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                     val env = _uiState.value.rootEnv
                     val updated = repository.saveConfig(
                         _uiState.value.config.copy(
-                            enabled = env.isCameraHookReady,
+                            enabled = true,
                             forceBypass = false,
                             lastHookReady = env.isCameraHookReady,
                             selectedMedia = mediaInfo
@@ -453,11 +443,7 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
                             healthChecks = RootHookController.buildHealthChecks(state.rootEnv, updated),
                             isImporting = false,
                             isPreviewPlaying = true,
-                            feedbackMessage = if (env.isCameraHookReady) {
-                                "Ready: ${mediaInfo.displayName}"
-                            } else {
-                                "Loaded! Tap Auto Setup to go live"
-                            }
+                            feedbackMessage = "Ready: ${mediaInfo.displayName}"
                         )
                     }
                     refreshLogs()
@@ -498,19 +484,20 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setEnabled(enabled: Boolean) {
-        val env = _uiState.value.rootEnv
-        if (enabled && !env.isCameraHookReady) {
-            runOneTapAutoSetup()
-            return
-        }
         updateConfigAndSync(syncRoot = true) {
             copy(
                 enabled = enabled,
                 forceBypass = if (enabled) false else forceBypass
             )
         }
-        if (enabled && env.rootGranted && !env.daemonRunning) {
-            startOrRestartRootDaemon()
+        _uiState.update {
+            it.copy(
+                feedbackMessage = when {
+                    !enabled -> "Virtual camera paused"
+                    it.rootEnv.hookModuleActive -> "Virtual camera LIVE!"
+                    else -> "Armed — open OmeTV / WhatsApp / imo"
+                }
+            )
         }
     }
 
@@ -518,17 +505,13 @@ class VirtualCamViewModel(application: Application) : AndroidViewModel(applicati
         val nextBypass = !_uiState.value.config.forceBypass
         updateConfigAndSync(syncRoot = true) {
             copy(
-                enabled = if (!nextBypass && _uiState.value.rootEnv.isCameraHookReady) true else enabled,
+                enabled = if (!nextBypass) true else enabled,
                 forceBypass = nextBypass
             )
         }
         _uiState.update {
             it.copy(
-                feedbackMessage = when {
-                    nextBypass -> "Real camera active"
-                    it.rootEnv.isCameraHookReady -> "Virtual camera live"
-                    else -> "Setup needed first"
-                }
+                feedbackMessage = if (nextBypass) "Real camera active" else "Virtual camera active"
             )
         }
     }

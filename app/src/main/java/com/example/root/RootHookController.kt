@@ -146,6 +146,8 @@ done
             chipVendor = kv["CHIP"].orEmpty(),
             termuxInstalled = kv["TERMUX"] == "1",
             zygiskActive = kv["ZYGISK"] == "1",
+            hookModuleActive = com.example.provider.VirtualCamMediaProvider.lastHookHeartbeatMs > 0L,
+            lastHookPackage = com.example.provider.VirtualCamMediaProvider.lastHookPackage,
             daemonRunning = pid != null,
             daemonPid = pid,
             ffmpegAvailable = ffmpegPath.isNotBlank(),
@@ -185,6 +187,12 @@ done
         }
 
         checks += when {
+            env.hookModuleActive -> HookHealthCheck(
+                id = "v4l2",
+                title = "Camera1/2 Hook Engine",
+                detail = "Active (${env.lastHookPackage.ifBlank { "ready" }})",
+                status = HealthStatus.PASS
+            )
             env.hasV4l2Loopback -> {
                 HookHealthCheck(
                     id = "v4l2",
@@ -196,19 +204,17 @@ done
             env.rootGranted -> {
                 HookHealthCheck(
                     id = "v4l2",
-                    title = "Virtual Camera Driver",
-                    detail = if (env.v4l2ModulePath.isNotBlank()) "Module found — tap Load"
-                    else if (env.onlyCodecNodesDetected) "Kernel lacks v4l2loopback (${env.chipVendor.ifBlank { "codec-only" }})"
-                    else "v4l2loopback.ko missing",
-                    status = HealthStatus.FAIL,
-                    fixLabel = "Load",
-                    fixAction = HealthFixAction.LOAD_V4L2
+                    title = "Camera Hook Engine",
+                    detail = "Enable JRS V CAM in Vector/LSPosed",
+                    status = HealthStatus.WARN,
+                    fixLabel = "Check",
+                    fixAction = HealthFixAction.PROBE_ROOT
                 )
             }
             else -> {
                 HookHealthCheck(
                     id = "v4l2",
-                    title = "Virtual Camera Driver",
+                    title = "Camera Hook Engine",
                     detail = "Needs root",
                     status = HealthStatus.WARN
                 )
@@ -216,6 +222,12 @@ done
         }
 
         checks += when {
+            env.hookModuleActive -> HookHealthCheck(
+                id = "ffmpeg",
+                title = "Video Pipeline",
+                detail = "In-process Camera2 ready",
+                status = HealthStatus.PASS
+            )
             env.ffmpegAvailable -> HookHealthCheck(
                 id = "ffmpeg",
                 title = "Video Streamer (ffmpeg)",
@@ -225,16 +237,16 @@ done
             env.termuxInstalled -> HookHealthCheck(
                 id = "ffmpeg",
                 title = "Video Streamer (ffmpeg)",
-                detail = "Termux found — tap Install",
-                status = HealthStatus.FAIL,
+                detail = "Optional (only for V4L2)",
+                status = HealthStatus.WARN,
                 fixLabel = "Install",
                 fixAction = HealthFixAction.INSTALL_FFMPEG
             )
             else -> HookHealthCheck(
                 id = "ffmpeg",
                 title = "Video Streamer (ffmpeg)",
-                detail = "Install ffmpeg via Termux or Magisk",
-                status = HealthStatus.FAIL
+                detail = "Optional (not needed with Vector/LSPosed)",
+                status = HealthStatus.WARN
             )
         }
 

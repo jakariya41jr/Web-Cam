@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
@@ -35,7 +32,6 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.FolderOpen
@@ -84,7 +80,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -146,9 +141,7 @@ fun StudioScreen(
             env = env,
             isBusy = state.isRootActionBusy,
             onDismiss = { onToggleSetupGuide(false) },
-            onInstallFfmpeg = onInstallFfmpeg,
-            onAutoSetup = onAutoSetup,
-            onCopied = onCopiedFeedback
+            onAutoSetup = onAutoSetup
         )
     }
 
@@ -195,30 +188,29 @@ fun StudioScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val (btnBg, btnFg, btnLabel, btnIcon) = when (engineState) {
-                        CamEngineState.LIVE_STREAMING -> Quad(
+                    val (btnBg, btnFg, btnLabel, btnIcon) = when {
+                        engineState == CamEngineState.LIVE_STREAMING -> Quad(
                             EmeraldSignal, Color(0xFF022C22), "LIVE ON", Icons.Filled.CheckCircle
                         )
-                        CamEngineState.NEEDS_SETUP -> Quad(
-                            NeonViolet, Color.White, "AUTO SETUP", Icons.Filled.AutoFixHigh
+                        cfg.enabled && !cfg.forceBypass && cfg.selectedMedia.hasMedia -> Quad(
+                            NeonCyan, Color(0xFF042029), "ARMED (ON)", Icons.Filled.CheckCircle
                         )
-                        CamEngineState.READY -> Quad(
-                            NeonCyan, Color(0xFF042029), "GO LIVE", Icons.Filled.PowerSettingsNew
-                        )
-                        CamEngineState.BYPASS_REAL -> Quad(
+                        engineState == CamEngineState.BYPASS_REAL -> Quad(
                             NeonCyan, Color(0xFF042029), "RESUME CAM", Icons.Filled.PlayArrow
                         )
-                        CamEngineState.IDLE -> Quad(
+                        engineState == CamEngineState.IDLE -> Quad(
                             NeonCyan, Color(0xFF042029), "PICK MEDIA", Icons.Filled.Videocam
+                        )
+                        else -> Quad(
+                            NeonCyan, Color(0xFF042029), "START CAM", Icons.Filled.PowerSettingsNew
                         )
                     }
 
                     Button(
                         onClick = {
-                            when (engineState) {
-                                CamEngineState.IDLE -> onPickVideo()
-                                CamEngineState.NEEDS_SETUP -> onAutoSetup()
-                                CamEngineState.LIVE_STREAMING -> onToggleEnabled(false)
+                            when {
+                                !cfg.selectedMedia.hasMedia -> onPickVideo()
+                                cfg.enabled && !cfg.forceBypass -> onToggleEnabled(false)
                                 else -> onToggleEnabled(true)
                             }
                         },
@@ -545,8 +537,8 @@ private fun OneTapSetupCard(
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = CrimsonStop.copy(alpha = 0.09f),
-        border = BorderStroke(1.dp, CrimsonStop.copy(alpha = 0.45f)),
+        color = NeonViolet.copy(alpha = 0.11f),
+        border = BorderStroke(1.dp, NeonViolet.copy(alpha = 0.45f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("one_tap_setup_card")
@@ -560,8 +552,8 @@ private fun OneTapSetupCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 StatusDotPill("Root", env.rootGranted, Modifier.weight(1f))
-                StatusDotPill("Driver", env.hasV4l2Loopback, Modifier.weight(1f))
-                StatusDotPill("ffmpeg", env.ffmpegAvailable, Modifier.weight(1f))
+                StatusDotPill("Hook", env.hookModuleActive, Modifier.weight(1f))
+                StatusDotPill("Zygisk", env.zygiskActive, Modifier.weight(1f))
             }
 
             if (stepText != null) {
@@ -573,10 +565,9 @@ private fun OneTapSetupCard(
             } else {
                 Text(
                     text = when {
-                        !env.rootGranted -> "Grant root permission to start."
-                        env.onlyCodecNodesDetected && !env.ffmpegAvailable -> "This phone needs v4l2loopback + ffmpeg."
-                        !env.hasV4l2Loopback -> "Virtual camera driver (v4l2loopback) missing."
-                        else -> "Install ffmpeg to stream video."
+                        !env.rootGranted -> "Grant root permission first."
+                        !env.hookModuleActive -> "Enable JRS V CAM in Vector/LSPosed, then tap Prepare."
+                        else -> "Hook active! Open any target app."
                     },
                     style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.2.sp),
                     color = MaterialTheme.colorScheme.onSurface
@@ -606,7 +597,7 @@ private fun OneTapSetupCard(
                         Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                     Spacer(Modifier.size(6.dp))
-                    Text("Auto Setup", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                    Text("Prepare Apps", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
                 }
                 OutlinedButton(
                     onClick = onOpenGuide,
@@ -618,7 +609,7 @@ private fun OneTapSetupCard(
                 ) {
                     Icon(Icons.Filled.HelpOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(6.dp))
-                    Text("Fix Guide")
+                    Text("Guide")
                 }
             }
         }
@@ -664,13 +655,9 @@ private fun SetupGuideSheet(
     env: RootEnvironmentInfo,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onInstallFfmpeg: () -> Unit,
-    onAutoSetup: () -> Unit,
-    onCopied: (String) -> Unit
+    onAutoSetup: () -> Unit
 ) {
-    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val ffmpegCmd = "pkg update -y && pkg install -y ffmpeg && su -c 'ln -sf /data/data/com.termux/files/usr/bin/ffmpeg /data/local/tmp/ffmpeg'"
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -685,11 +672,10 @@ private fun SetupGuideSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Easy Fix Guide",
+                text = "Quick Activation Guide",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
 
-            // Device info chip
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -698,7 +684,7 @@ private fun SetupGuideSheet(
                 val infoLine = buildString {
                     append(env.rootManager)
                     if (env.chipVendor.isNotBlank()) append("  •  ${env.chipVendor}")
-                    if (env.kernelVersion.isNotBlank()) append("\nKernel: ${env.kernelVersion}")
+                    append("  •  Zygisk: ${if (env.zygiskActive) "ON" else "OFF"}")
                 }
                 Text(
                     text = infoLine,
@@ -708,68 +694,14 @@ private fun SetupGuideSheet(
                 )
             }
 
-            if (!env.ffmpegAvailable) {
-                Text(
-                    text = "1. Install ffmpeg",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = NeonCyan)
-                )
-                if (env.termuxInstalled) {
-                    Button(
-                        onClick = onInstallFfmpeg,
-                        enabled = !isBusy,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                    ) {
-                        Text("1-Tap Install ffmpeg (Termux)")
-                    }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF07060F),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = ffmpegCmd,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("ffmpeg cmd", ffmpegCmd))
-                                    onCopied("Command copied")
-                                }
-                            ) {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy", tint = NeonCyan)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (!env.hasV4l2Loopback) {
-                Text(
-                    text = "2. Virtual Camera Driver (v4l2loopback.ko)",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = AmberBypass)
-                )
-                Text(
-                    text = if (env.onlyCodecNodesDetected) {
-                        "This phone (${env.chipVendor.ifBlank { "stock kernel" }}) only exposes codec video nodes — apps like OmeTV/WhatsApp use Camera2 directly. Place a matching v4l2loopback.ko in /data/local/tmp/ and tap Auto Setup."
-                    } else {
-                        "Copy a kernel-matched v4l2loopback.ko to /data/local/tmp/ and tap Auto Setup."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Text(
+                text = "1. Open Vector / LSPosed Manager\n" +
+                    "2. Enable module: JRS V CAM\n" +
+                    "3. Check target apps (OmeTV, WhatsApp, imo)\n" +
+                    "4. Tap 'Prepare Apps' below, then open the app!",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
 
             Button(
                 onClick = {
@@ -783,7 +715,7 @@ private fun SetupGuideSheet(
             ) {
                 Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.size(6.dp))
-                Text("Re-run Auto Setup")
+                Text("Prepare Apps & Restart")
             }
         }
     }

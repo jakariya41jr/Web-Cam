@@ -1,6 +1,6 @@
 {
   "name": "JRS V CAM",
-  "description": "Direct root virtual camera controller for Android with media staging, V4L2/ALSA loopback engine, target app picker, and floating quick-switch overlay.",
+  "description": "Vector/LSPosed Camera1 & Camera2 virtual camera module and root controller with in-app media picker, live heartbeat status, target app scoping, and floating quick-switch overlay.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

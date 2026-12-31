@@ -94,6 +94,8 @@ data class RootEnvironmentInfo(
     val chipVendor: String = "",
     val termuxInstalled: Boolean = false,
     val zygiskActive: Boolean = false,
+    val hookModuleActive: Boolean = false,
+    val lastHookPackage: String = "",
     val daemonRunning: Boolean = false,
     val daemonPid: Int? = null,
     val ffmpegAvailable: Boolean = false,
@@ -116,7 +118,7 @@ data class RootEnvironmentInfo(
     val hasAlsaLoopback: Boolean
         get() = alsaCaptureNodes.isNotEmpty()
     val isCameraHookReady: Boolean
-        get() = rootGranted && hasV4l2Loopback && ffmpegAvailable
+        get() = hookModuleActive || (rootGranted && hasV4l2Loopback && ffmpegAvailable)
     val preferredLoopbackNode: String?
         get() = v4l2NodeDetails.firstOrNull { it.isLoopback }?.path
     val onlyCodecNodesDetected: Boolean
